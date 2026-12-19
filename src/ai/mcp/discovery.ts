@@ -76,6 +76,14 @@ export const MCP_DISCOVERY_SERVERS = [
 		auth: 'noKey',
 	},
 	{
+		id: 'health-vietnam',
+		name: 'Health Vietnam',
+		icon: 'book-open',
+		url: 'https://healthvietnam.com/mcp',
+		website: 'https://github.com/healthvietnam/healthvietnam.com',
+		auth: 'noKey',
+	},
+	{
 		id: 'kagi',
 		name: 'Kagi',
 		icon: 'search',
