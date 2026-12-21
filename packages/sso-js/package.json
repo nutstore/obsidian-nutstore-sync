@@ -1,0 +1,15 @@
+{
+	"name": "@nutstore/sso-js",
+	"version": "0.1.0",
+	"description": "Nutstore SSO JS Library",
+	"type": "module",
+	"main": "./dist/index.min.js",
+	"module": "./dist/index.min.js",
+	"types": "./dist/index.min.d.ts",
+	"exports": {
+		".": {
+			"types": "./dist/index.min.d.ts",
+			"default": "./dist/index.min.js"
+		}
+	}
+}
