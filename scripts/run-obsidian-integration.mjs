@@ -3,6 +3,7 @@ import {
 	cp,
 	mkdtemp,
 	mkdir,
+	readFile,
 	readdir,
 	rm,
 	writeFile,
@@ -214,6 +215,9 @@ async function installPlugin(source, target) {
 async function prepareVault(root) {
 	const vault = join(root, 'vault')
 	const plugins = join(vault, '.obsidian', 'plugins')
+	const { minAppVersion } = JSON.parse(
+		await readFile(join(ROOT, 'manifest.json'), 'utf8'),
+	)
 	await mkdir(plugins, { recursive: true })
 	await writeFile(
 		join(vault, '.obsidian', 'app.json'),
@@ -233,7 +237,7 @@ async function prepareVault(root) {
 			id: HARNESS_ID,
 			name: 'Nutstore Sync Integration Harness',
 			version: '0.0.0',
-			minAppVersion: '1.7.2',
+			minAppVersion,
 			description: 'Private integration test harness.',
 			isDesktopOnly: false,
 		}),
