@@ -7,14 +7,17 @@ import {
 
 export interface CleanRecordTaskOptions extends BaseTaskOptions {
 	additionalPaths?: string[]
+	additionalTargets?: Array<{ path: string; isDir: boolean }>
 }
 
 export default class CleanRecordTask extends BaseTask {
 	readonly additionalPaths: string[]
+	readonly additionalTargets: Array<{ path: string; isDir: boolean }>
 
 	constructor(options: CleanRecordTaskOptions) {
 		super(options)
 		this.additionalPaths = options.additionalPaths ?? []
+		this.additionalTargets = options.additionalTargets ?? []
 	}
 
 	getAllPaths(): string[] {
@@ -23,10 +26,18 @@ export default class CleanRecordTask extends BaseTask {
 
 	/** Touches only the recorded entries or nothing at all, never their subtrees. */
 	override get scopeTargets(): ScopeTarget[] {
-		return this.getAllPaths().map((path) => ({
+		const seen = new Map<string, boolean>()
+		seen.set(this.localPath, this.options.isDir === true)
+		for (const path of this.additionalPaths) {
+			if (!seen.has(path)) seen.set(path, false)
+		}
+		for (const target of this.additionalTargets) {
+			seen.set(target.path, seen.get(target.path) || target.isDir)
+		}
+		return [...seen.entries()].map(([path, isDir]) => ({
 			path,
 			subtree: false,
-			isDir: false,
+			isDir,
 		}))
 	}
 

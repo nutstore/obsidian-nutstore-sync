@@ -1,31 +1,28 @@
-import type { SyncScope } from '../scope'
 import { chunk, debounce } from 'es-toolkit/compat'
 import { Platform, Vault } from 'obsidian'
 import { emitSyncUpdateMtimeProgress } from '~/events'
-import { NutstoreFileSystem } from '~/fs/nutstore'
-import { syncRecordKV } from '~/storage'
-import { blobStore } from '~/storage/blob'
-import {
-	getMaxHashBytes,
-	getRecordContentHash,
-	LARGE_HASH_SERIALIZE_BYTES,
-	type SyncRecordModel,
-} from '~/model/sync-record.model'
-import { SyncRecord } from '~/storage/sync-record'
+import type { NutstoreFileSystem } from '~/fs/nutstore'
+import type { StatModel } from '~/migrations/versioned-types'
+import { getMaxHashBytes, LARGE_HASH_SERIALIZE_BYTES } from '~/model/stat.model'
+import { type SyncRecordModel } from '~/migrations/versioned-types'
+import type { SyncRecord } from '~/sync/record'
+import { shouldStoreBase } from '~/sync/core/path-classifier'
 import type { SyncLogger } from '~/sync/log'
 import MkdirsRemoteTask from '~/sync/tasks/mkdirs-remote.task'
+import NoopTask from '../tasks/noop.task'
+import PullTask from '../tasks/pull.task'
+import RemoveLocalTask from '../tasks/remove-local.task'
+import RemoveRemoteTask from '../tasks/remove-remote.task'
+import MkdirLocalTask from '../tasks/mkdir-local.task'
 import MoveRemoteTask from '~/sync/tasks/move-remote.task'
 import type { BaseTask, TaskResult } from '~/sync/tasks/task.interface'
-import { isMergeablePath } from '~/sync/utils/is-mergeable-path'
 import { AsyncMutex } from '~/utils/async-lock'
-import { getDBKey } from '~/utils/get-db-key'
 import { isSameTime } from '~/utils/is-same-time'
 import { isSub } from '~/utils/is-sub'
 import { readLocalBinary } from '~/utils/local-vault-io'
-import { sha256Base64 } from '~/utils/sha256'
+import { sha256Hex } from '~/utils/sha256'
 import { statVaultItem } from '~/utils/stat-vault-item'
-import { stdRemotePath } from '~/utils/std-remote-path'
-import type NutstorePlugin from '../..'
+import type { SyncScope } from '../scope'
 import RemoveRemoteRecursivelyTask from '../tasks/remove-remote-recursively.task'
 
 type PreparedRecordUpdate =
@@ -50,28 +47,42 @@ type PreparedRecordUpdate =
 			nextRecord: SyncRecordModel
 	  }
 
-async function computeFileDigest(
+async function computeFileBase(
 	vault: Vault,
+	syncRecord: SyncRecord,
 	localPath: string,
 	fileSize: number,
 	storeBase: boolean,
 	largeFileHashMutex: AsyncMutex,
-): Promise<{ base?: { key: string }; contentHash?: string }> {
+): Promise<{ base?: { key: string } }> {
 	const shouldHash = storeBase || fileSize <= getMaxHashBytes(Platform.isMobile)
 	if (!shouldHash) {
 		return {}
 	}
 	const run = async () => {
 		const buffer = await readLocalBinary(vault, localPath)
-		if (storeBase) {
-			const { key } = await blobStore.store(buffer)
-			return { base: { key }, contentHash: key }
-		}
-		return { contentHash: await sha256Base64(buffer) }
+		const key = storeBase
+			? await syncRecord.storage.storeBase(buffer)
+			: await sha256Hex(buffer)
+		return { base: { key } }
 	}
 	return fileSize >= LARGE_HASH_SERIALIZE_BYTES
 		? await largeFileHashMutex.runExclusive(run)
 		: await run()
+}
+
+function buildRecord(
+	local: StatModel,
+	remote: StatModel,
+	digest: { base?: { key: string } } = {},
+): SyncRecordModel {
+	if (local.isDir && remote.isDir) {
+		return { local, remote }
+	}
+	if (!local.isDir && !remote.isDir) {
+		return { local, remote, ...digest }
+	}
+	throw new Error('Local and remote path types differ')
 }
 
 export interface UpdateMtimeProgress {
@@ -89,29 +100,39 @@ export function countRecordUpdateOperations(tasks: BaseTask[]): number {
 }
 
 /**
- * 批量更新同步记录的工具函数
+ * Refreshes sync records after tasks complete. Only writes requiring new remote metadata trigger a delta refresh.
  */
-export async function updateMtimeInRecord(
-	plugin: NutstorePlugin,
-	vault: Vault,
-	remoteBaseDir: string,
-	tasks: BaseTask[],
-	results: TaskResult[],
-	batch_size: number,
-	logger: SyncLogger,
-	progress: UpdateMtimeProgress,
-	scope?: SyncScope,
-): Promise<void> {
+export async function updateMtimeInRecord(options: {
+	vault: Vault
+	syncRecord: SyncRecord
+	remoteFs: Pick<NutstoreFileSystem, 'walk' | 'scanned'>
+	tasks: BaseTask[]
+	results: TaskResult[]
+	batch_size: number
+	logger: SyncLogger
+	progress: UpdateMtimeProgress
+	scope?: SyncScope
+}): Promise<void> {
+	const {
+		vault,
+		syncRecord,
+		remoteFs,
+		tasks,
+		results,
+		batch_size,
+		logger,
+		progress,
+		scope,
+	} = options
 	if (tasks.length === 0) {
 		return
 	}
 	const operationCount = countRecordUpdateOperations(tasks)
-	// Filter out tasks that don't need record updates
-	const tasksNeedingUpdate = tasks.filter((_task, idx) => {
+	const tasksNeedingUpdate = tasks.filter((task, idx) => {
 		return (
 			results[idx]?.success &&
 			!results[idx]?.skipRecord &&
-			(!scope || scope.allowsTask(_task))
+			(!scope || scope.allowsTask(task))
 		)
 	})
 
@@ -121,71 +142,81 @@ export async function updateMtimeInRecord(
 		return
 	}
 
-	// Expand MkdirsRemoteTask into multiple update operations before querying remote stats.
 	const expandedTasks: Array<{ task: BaseTask; localPath: string }> = []
 	for (const task of tasksNeedingUpdate) {
 		if (task instanceof MkdirsRemoteTask) {
-			// Add main path and all additional paths
-			const allPaths = task.getAllPaths()
-			for (const pathInfo of allPaths) {
+			for (const pathInfo of task.getAllPaths()) {
 				expandedTasks.push({ task, localPath: pathInfo.localPath })
 			}
 		} else {
 			expandedTasks.push({ task, localPath: task.localPath })
+			for (const extraPath of task.getAdditionalRecordPaths()) {
+				expandedTasks.push({ task, localPath: extraPath })
+			}
 		}
 	}
 
-	const targetPaths = new Set(expandedTasks.map(({ localPath }) => localPath))
-	const token = await plugin.getToken()
-	const remoteFs = new NutstoreFileSystem({
-		settings: plugin.settings,
-		vault,
-		token,
-		remoteAccountId: await plugin.getRemoteAccountId(),
-		remoteBaseDir: stdRemotePath(remoteBaseDir),
-		skipFilter: true,
-		targetPaths,
-	})
-
-	const latestRemoteEntities = await remoteFs.walk()
-	const remoteEntityMap = new Map(
-		latestRemoteEntities.map((e) => [e.stat.path, e]),
-	)
-	const syncRecord = new SyncRecord(
-		getDBKey(vault.getName(), remoteBaseDir),
-		syncRecordKV,
-	)
+	// Read-only tasks already have the authoritative entry from the planning scan.
+	const needsRefresh = (task: BaseTask) =>
+		!(
+			task instanceof PullTask ||
+			task instanceof NoopTask ||
+			task instanceof MkdirLocalTask ||
+			task instanceof RemoveLocalTask ||
+			task instanceof RemoveRemoteTask ||
+			task instanceof RemoveRemoteRecursivelyTask ||
+			task.snapshots.get(task.localPath)?.remote
+		)
+	const initial = remoteFs.scanned
+	const refreshed = tasksNeedingUpdate.some(needsRefresh)
+		? new Map((await remoteFs.walk()).map(({ stat }) => [stat.path, stat]))
+		: initial
 	const records = await syncRecord.getRecords()
 	const startAt = Date.now()
 
 	const debouncedSetRecords = debounce(
-		(records: Map<string, SyncRecordModel>) => syncRecord.setRecords(records),
+		(next: Map<string, SyncRecordModel>) => syncRecord.setRecords(next),
 		3000,
 		{
 			trailing: true,
 			leading: false,
 		},
 	)
-
 	const largeFileHashMutex = new AsyncMutex()
 	const taskChunks = chunk(expandedTasks, batch_size)
 	progress.completed += operationCount - expandedTasks.length
 	emitSyncUpdateMtimeProgress(progress.total, progress.completed)
 
 	for (const taskChunk of taskChunks) {
-		// Phase 1: run read-only stat/hash I/O concurrently without mutating `records`.
 		const batch = taskChunk.map(
 			async ({ task, localPath }): Promise<PreparedRecordUpdate | null> => {
 				try {
 					if (scope && !scope.allowsTask(task)) {
 						return null
 					}
-					const remote = remoteEntityMap.get(localPath)
+					const snapshot = task.snapshots.get(localPath)
+					const remote =
+						snapshot?.remote ??
+						(needsRefresh(task) ? refreshed : initial).get(localPath)
+					if (task instanceof RemoveRemoteRecursivelyTask)
+						return { kind: 'removeRecursive', localPath }
+					if (
+						task instanceof RemoveLocalTask ||
+						task instanceof RemoveRemoteTask
+					)
+						return { kind: 'delete', localPath }
+					if (snapshot && remote && !remote.isDir) {
+						return {
+							kind: 'set',
+							localPath,
+							nextRecord: { ...snapshot, remote },
+						}
+					}
 					const local = await statVaultItem(vault, localPath)
 
 					if (task instanceof MoveRemoteTask) {
 						const previousRecord = records.get(task.fromLocalPath)
-						if (!local || !remote) {
+						if (!local || !remote || local.isDir || remote.isDir) {
 							return {
 								kind: 'move',
 								fromLocalPath: task.fromLocalPath,
@@ -193,30 +224,22 @@ export async function updateMtimeInRecord(
 							}
 						}
 						if (task.usedFallbackUpload) {
-							// Fallback upload wrote current local bytes rather than moving old remote bytes.
-							const digest = !local.isDir
-								? await computeFileDigest(
-										vault,
-										localPath,
-										local.size,
-										isMergeablePath(localPath),
-										largeFileHashMutex,
-									)
-								: {}
+							const digest = await computeFileBase(
+								vault,
+								syncRecord,
+								localPath,
+								local.size,
+								shouldStoreBase(localPath, vault.configDir),
+								largeFileHashMutex,
+							)
 							return {
 								kind: 'move',
 								fromLocalPath: task.fromLocalPath,
 								localPath,
-								nextRecord: {
-									remote: remote.stat,
-									local,
-									...digest,
-								},
+								nextRecord: buildRecord(local, remote, digest),
 							}
 						}
 
-						// Server-side MOVE relocated the pre-existing remote bytes, which match
-						// `expectedLocalStat` rather than any local edits made after planning.
 						const expected = task.expectedLocalStat
 						const editedDuringMove =
 							!local.isDir &&
@@ -224,108 +247,55 @@ export async function updateMtimeInRecord(
 							(!isSameTime(local.mtime, expected.mtime) ||
 								local.size !== expected.size)
 						const recordedLocal = editedDuringMove ? expected : local
-
-						let base: { key: string } | undefined
-						let contentHash = previousRecord
-							? getRecordContentHash(previousRecord)
-							: undefined
-						if (!recordedLocal.isDir && isMergeablePath(localPath)) {
-							if (previousRecord?.base) {
-								base = previousRecord.base
-								contentHash ??= base.key
-							} else if (!editedDuringMove) {
-								const digest = await computeFileDigest(
+						let base = previousRecord?.base
+						if (!recordedLocal.isDir && !editedDuringMove) {
+							const storeBase = shouldStoreBase(localPath, vault.configDir)
+							const needsBlob =
+								storeBase &&
+								base !== undefined &&
+								!(await syncRecord.storage.hasBase(base.key))
+							if (!base || needsBlob) {
+								const digest = await computeFileBase(
 									vault,
+									syncRecord,
 									localPath,
 									recordedLocal.size,
-									true,
+									storeBase,
 									largeFileHashMutex,
 								)
 								base = digest.base
-								contentHash = digest.contentHash
 							}
-						} else if (
-							!recordedLocal.isDir &&
-							!contentHash &&
-							!editedDuringMove
-						) {
-							const digest = await computeFileDigest(
-								vault,
-								localPath,
-								recordedLocal.size,
-								false,
-								largeFileHashMutex,
-							)
-							contentHash = digest.contentHash
 						}
-
 						return {
 							kind: 'move',
 							fromLocalPath: task.fromLocalPath,
 							localPath,
-							nextRecord: {
-								remote: remote.stat,
-								local: recordedLocal,
-								base,
-								contentHash,
-							},
-						}
-					}
-
-					if (task instanceof RemoveRemoteRecursivelyTask) {
-						if (!local || !remote) {
-							return {
-								kind: 'removeRecursive',
-								localPath,
-							}
-						}
-						const digest = !local.isDir
-							? await computeFileDigest(
-									vault,
-									localPath,
-									local.size,
-									isMergeablePath(localPath),
-									largeFileHashMutex,
-								)
-							: {}
-						return {
-							kind: 'removeRecursive',
-							localPath,
-							nextRecord: {
-								remote: remote.stat,
-								local,
-								...digest,
-							},
+							nextRecord: buildRecord(recordedLocal, remote, {
+								...(base ? { base } : {}),
+							}),
 						}
 					}
 
 					if (!local && !remote) {
-						return {
-							kind: 'delete',
-							localPath,
-						}
+						return { kind: 'delete', localPath }
 					}
 					if (!local || !remote) {
 						return null
 					}
 					const digest = !local.isDir
-						? await computeFileDigest(
+						? await computeFileBase(
 								vault,
+								syncRecord,
 								localPath,
 								local.size,
-								isMergeablePath(localPath),
+								shouldStoreBase(localPath, vault.configDir),
 								largeFileHashMutex,
 							)
 						: {}
-
 					return {
 						kind: 'set',
 						localPath,
-						nextRecord: {
-							remote: remote.stat,
-							local,
-							...digest,
-						},
+						nextRecord: buildRecord(local, remote, digest),
 					}
 				} catch (e) {
 					const normalizedError = e instanceof Error ? e : new Error(String(e))
@@ -342,28 +312,27 @@ export async function updateMtimeInRecord(
 			},
 		)
 
-		// Phase 2: apply mutations synchronously in exact task execution order.
 		const preparedUpdates = await Promise.all(batch)
 		for (const update of preparedUpdates) {
 			if (!update) continue
 			switch (update.kind) {
 				case 'move':
 					records.delete(update.fromLocalPath)
-					if (update.nextRecord) {
+					if (update.nextRecord)
 						records.set(update.localPath, update.nextRecord)
-					}
 					break
 				case 'removeRecursive':
-					for (const k of records.keys()) {
-						if (isSub(update.localPath, k) && (!scope || scope.allows(k))) {
+					for (const [k, record] of records) {
+						if (
+							isSub(update.localPath, k) &&
+							(!scope || scope.allowsRecord(k, record))
+						) {
 							records.delete(k)
 						}
 					}
-					if (update.nextRecord) {
+					if (update.nextRecord)
 						records.set(update.localPath, update.nextRecord)
-					} else {
-						records.delete(update.localPath)
-					}
+					else records.delete(update.localPath)
 					break
 				case 'delete':
 					records.delete(update.localPath)
@@ -380,7 +349,6 @@ export async function updateMtimeInRecord(
 	}
 
 	await debouncedSetRecords.flush()
-
 	logger.debug(`Records saving completed`, {
 		recordsSize: records.size,
 		elapsedMs: Date.now() - startAt,

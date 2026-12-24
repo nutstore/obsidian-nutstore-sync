@@ -1,9 +1,10 @@
 import { FsWalkResult } from '~/fs/fs.interface'
-import { StatModel } from '~/model/stat.model'
-import type { SyncRecordModel } from '~/model/sync-record.model'
-import { SyncMode } from '~/settings'
+import type { StatModel, SyncRecordModel } from '~/migrations/versioned-types'
 import type { SyncLogger } from '~/sync/log'
-import { ConflictStrategy } from '../tasks/conflict-resolve.task'
+import {
+	ConflictStrategy,
+	type ResolutionStrategy,
+} from '../tasks/conflict-resolve.task'
 import { SkippedTaskReasonOptions } from '../tasks/skipped.task'
 import { BaseTask } from '../tasks/task.interface'
 
@@ -11,7 +12,6 @@ export interface SyncDecisionSettings {
 	skipLargeFiles: { maxSize: string }
 	mobileAppDownloadFileChunkSize: string
 	conflictStrategy: ConflictStrategy
-	syncMode: SyncMode
 	configDir: string
 }
 
@@ -22,6 +22,7 @@ export interface TaskOptions {
 	localPath: string
 	remoteBaseDir: string
 	recursive?: boolean
+	isDir?: boolean
 }
 
 export interface MoveRemoteTaskOptionsInput extends TaskOptions {
@@ -33,14 +34,15 @@ export interface MoveRemoteTaskOptionsInput extends TaskOptions {
 
 export interface ConflictTaskOptions extends TaskOptions {
 	record?: SyncRecordItem
-	strategy: ConflictStrategy
+	strategy: ResolutionStrategy
 	localStat: StatModel
 	remoteStat: StatModel
 	mobileAppDownloadFileChunkSize?: string
+	allowsCopyPath?: (path: string) => boolean
 }
 
 export interface PullTaskOptions extends TaskOptions {
-	remoteSize: number
+	remoteSize?: number
 	mobileAppDownloadFileChunkSize?: string
 }
 

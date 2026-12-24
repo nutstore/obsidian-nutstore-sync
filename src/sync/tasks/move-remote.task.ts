@@ -1,5 +1,5 @@
 import { isAbsolute, join } from 'path-browserify'
-import type { StatModel } from '~/model/stat.model'
+import type { StatModel } from '~/migrations/versioned-types'
 import { describeThrownValue } from '~/utils/error-inspection'
 import { existsLocalPath, readLocalBinary } from '~/utils/local-vault-io'
 import { normalizeVaultPath } from '~/utils/normalize-vault-path'

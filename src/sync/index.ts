@@ -1,7 +1,6 @@
 import { chunk } from 'es-toolkit/compat'
-import { Notice, Platform, Vault, moment, normalizePath } from 'obsidian'
+import { Notice, Platform, Vault, normalizePath } from 'obsidian'
 import { dirname } from 'path-browserify'
-import { Subscription } from 'rxjs'
 import { WebDAVClient } from 'webdav'
 import DeleteConfirmModal from '~/components/DeleteConfirmModal'
 import TaskListConfirmModal from '~/components/TaskListConfirmModal'
@@ -13,29 +12,24 @@ import {
 	emitSyncError,
 	emitSyncPreparationProgress,
 	emitSyncProgress,
-	onCancelSync,
 	type SyncPreparationProgress,
 } from '~/events'
-import IFileSystem from '~/fs/fs.interface'
 import { LocalVaultFileSystem } from '~/fs/local-vault'
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import i18n from '~/i18n'
 import { closeModalOnAbort } from '~/modules/modal-lifetime'
-import { MAX_MOBILE_HASH_BYTES } from '~/model/sync-record.model'
-import CacheService from '~/services/cache.service.v1'
 import { SyncPolicy } from '~/settings'
-import { syncRecordKV } from '~/storage'
-import { SyncRecord } from '~/storage/sync-record'
+import type { NutstoreSettings } from '~/settings/types'
+import { SyncRecord } from '~/sync/record'
+import { SyncLocalState } from '~/sync/local-state'
 import {
 	createSyncLogger,
 	formatSyncLogPrefix,
 	type SyncLogger,
 } from '~/sync/log'
-import { isAbortError } from '~/utils/abort'
-import breakableSleep from '~/utils/breakable-sleep'
-import { computeEffectiveFilterRules } from '~/utils/config-dir-rules'
+import { isAbortError, throwIfAborted } from '~/utils/abort'
+import { computeEffectiveFilterRulesFromParts } from '~/utils/config-dir-rules'
 import { describeSyncError } from '~/utils/describe-sync-error'
-import { getDBKey } from '~/utils/get-db-key'
 import getTaskName from '~/utils/get-task-name'
 import { is503Error } from '~/utils/is-503-error'
 import { isSub } from '~/utils/is-sub'
@@ -43,17 +37,28 @@ import {
 	getNutstoreDavEndpoint,
 	getNutstoreNsdavEndpoint,
 } from '~/utils/nutstore-endpoints'
+import { extractHttpStatus } from '~/utils/nutstore-dav-error'
+import { retryWith503Backoff } from '~/utils/retry-503'
 import { statVaultItem } from '~/utils/stat-vault-item'
+import { getObsidianAppId } from '~/utils/local-vault-io'
 import { stdRemotePath } from '~/utils/std-remote-path'
+import type { TraverseLocalVaultOptions } from '~/utils/traverse-local-vault'
 import NutstorePlugin from '..'
+import { getPathCollisionKey } from './core/path-collisions'
 import ReceiveOnlySyncDecider, {
 	ReceiveOnlyRevertLocalChangesSyncDecider,
 } from './decision/receive-only.decider'
 import SendOnlySyncDecider, {
 	SendOnlyOverrideChangesSyncDecider,
 } from './decision/send-only.decider'
+import {
+	planReleases,
+	releaseTasks,
+	skipRelease,
+	verifyRelease,
+	type ReleaseConflict,
+} from './decision/release-conflicts'
 import TwoWaySyncDecider from './decision/two-way.decider'
-import { SyncScope } from './scope'
 import CleanRecordTask from './tasks/clean-record.task'
 import ConflictResolveTask, {
 	ConflictStrategy,
@@ -68,7 +73,12 @@ import RemoveLocalTask from './tasks/remove-local.task'
 import RemoveRemoteRecursivelyTask from './tasks/remove-remote-recursively.task'
 import RemoveRemoteTask from './tasks/remove-remote.task'
 import SkippedTask from './tasks/skipped.task'
-import { BaseTask, TaskError, TaskResult } from './tasks/task.interface'
+import {
+	BaseTask,
+	TaskError,
+	TaskResult,
+	toTaskError,
+} from './tasks/task.interface'
 import { optimizeTasksForExecution } from './utils/optimize-tasks'
 import {
 	countRecordUpdateOperations,
@@ -81,72 +91,122 @@ export enum SyncStartMode {
 	AUTO_SYNC = 'auto_sync',
 }
 
-class SyncCancelledError extends Error {
-	constructor() {
-		super(i18n.t('sync.cancelled'))
-		this.name = 'SyncCancelledError'
-	}
-}
-
 export interface SyncStartResult {
 	/** The scan reached a normal outcome, including a run with no tasks. */
 	completed: boolean
+	/** Tasks that failed to produce a witnessed, verified outcome. */
+	failedCount: number
+	/** Tasks intentionally left untouched and requiring a user decision. */
+	pendingCount?: number
 	/** At least one task was dispatched, even if all of them failed. */
 	ranTasks: boolean
-	shouldReloadSettings: boolean
+	/** This run received or removed the plugin's AI settings file. */
+	shouldReloadSettings?: boolean
 	/** Remote requests rejected by a rate limit may resume after this time. */
 	rateLimitedUntil?: number
 }
 
 const REMOTE_RATE_LIMIT_COOLDOWN_MS = 60_000
+const SYNC_503_RETRY_DELAY_MS = 60_000
+const MAX_503_RETRIES = 3
+
+const LOCAL_TRAVERSAL_OPTIONS: Record<
+	SyncStartMode,
+	Pick<TraverseLocalVaultOptions, 'concurrency' | 'yieldEvery'>
+> = {
+	[SyncStartMode.AUTO_SYNC]: {
+		concurrency: 4,
+		yieldEvery: 64,
+	},
+	[SyncStartMode.MANUAL_SYNC]: {
+		concurrency: 32,
+		yieldEvery: 256,
+	},
+}
+
+const MOBILE_LARGE_UPLOAD_WARNING_BYTES = 20 * 1024 * 1024
 
 export class NutstoreSync {
-	remoteFs: IFileSystem
-	localFS: IFileSystem
-	scope = new SyncScope()
-	private cancelled = false
-	get isCancelled() {
-		return this.cancelled || this.options.signal?.aborted === true
+	readonly remoteFs: NutstoreFileSystem
+	private readonly localFS: LocalVaultFileSystem
+	get scope() {
+		return this.localFS.scope
 	}
-	set isCancelled(value: boolean) {
-		this.cancelled = value
+	readonly localState: SyncLocalState
+	private readonly syncRecord: SyncRecord
+	private readonly releaseGroups = new Map<
+		BaseTask,
+		{ conflict: ReleaseConflict; state: 'pending' | 'verified' | 'failed' }
+	>()
+	private readonly publishedCopies = new Set<string>()
+	private shouldReloadSettings = false
+	readonly logger: SyncLogger
+	readonly settings: NutstoreSettings
+	remoteRootExists?: boolean
+	get stateVault() {
+		return this.options.stateVault
 	}
-	private preparationProgressEnabled = false
+	get signal() {
+		return this.options.signal
+	}
+	private get isCancelled() {
+		return this.options.signal.aborted
+	}
 
 	private emitPreparationProgress(progress: SyncPreparationProgress): void {
-		if (this.preparationProgressEnabled && !this.isCancelled) {
+		if (this.options.mode === SyncStartMode.MANUAL_SYNC && !this.isCancelled) {
 			emitSyncPreparationProgress(progress)
 		}
 	}
 
-	private throwIfCancelled(): void {
-		if (this.isCancelled) {
-			throw new SyncCancelledError()
-		}
+	throwIfCancelled(): void {
+		throwIfAborted(this.options.signal)
 	}
-
-	private subscriptions: Subscription[] = []
-	private currentLogPrefix = '[[Sync]]'
-	private currentLogger: SyncLogger = createSyncLogger(this.currentLogPrefix)
 
 	constructor(
 		private plugin: NutstorePlugin,
 		private options: {
 			vault: Vault
+			/** Local checkpoints can finish after cancellation of an individual run. */
+			stateVault: Vault
 			token: string
 			remoteAccountId: string
 			remoteBaseDir: string
 			webdav: WebDAVClient
-			signal?: AbortSignal
+			settings?: NutstoreSettings
+			signal: AbortSignal
+			mode: SyncStartMode
+			scheduled?: boolean
+			syncPolicy: SyncPolicy
 			/** Per-run selection, never written to plugin settings. */
 			conflictStrategy?: ConflictStrategy
 		},
 	) {
 		this.options = Object.freeze(this.options)
-		const filterRules = computeEffectiveFilterRules(plugin)
+		this.logger = createSyncLogger(
+			formatSyncLogPrefix({ mode: options.mode, policy: options.syncPolicy }),
+		)
+		this.settings = options.settings ?? plugin.settings
+		this.localState = new SyncLocalState(
+			{
+				vault: options.stateVault,
+				secretStorage: plugin.app.secretStorage,
+				appId: getObsidianAppId(plugin.app),
+			},
+			options.remoteAccountId,
+			getNutstoreDavEndpoint(this.settings),
+			options.remoteBaseDir,
+		)
+		this.syncRecord = new SyncRecord(this.localState)
+		const filterRules = computeEffectiveFilterRulesFromParts(
+			options.vault.configDir,
+			this.settings.configDirSyncMode,
+			this.settings.filterRules,
+		)
 		this.remoteFs = new NutstoreFileSystem({
 			...this.options,
-			settings: plugin.settings,
+			settings: this.settings,
+			localState: this.localState,
 			filterRules,
 			onTraversalProgress: (traversal) => {
 				this.emitPreparationProgress({
@@ -159,351 +219,363 @@ export class NutstoreSync {
 		})
 		this.localFS = new LocalVaultFileSystem({
 			vault: this.options.vault,
-			syncRecord: new SyncRecord(
-				getDBKey(this.vault.getName(), this.remoteBaseDir),
-				syncRecordKV,
-			),
 			filterRules,
-			settings: plugin.settings,
+			traversal: {
+				...LOCAL_TRAVERSAL_OPTIONS[options.mode],
+				signal: options.signal,
+			},
 		})
-		this.subscriptions.push(
-			onCancelSync().subscribe(() => {
-				this.isCancelled = true
-			}),
-		)
 	}
 
-	async start({
-		mode,
-		syncPolicy = this.localSettings.syncPolicy,
-	}: {
-		mode: SyncStartMode
-		syncPolicy?: SyncPolicy
-	}): Promise<SyncStartResult> {
-		this.currentLogPrefix = formatSyncLogPrefix({
-			mode,
-			policy: syncPolicy,
-		})
-		this.currentLogger = createSyncLogger(this.currentLogPrefix)
-		const showNotice = mode === SyncStartMode.MANUAL_SYNC
+	async start(): Promise<SyncStartResult> {
+		const showNotice = this.options.mode === SyncStartMode.MANUAL_SYNC
 		// Every run starts here, so each later outcome event closes a started run.
 		emitPreparingSync({ showNotice })
 		try {
-			this.throwIfCancelled()
-			this.preparationProgressEnabled = showNotice
+			for (;;) {
+				const result = await this.runPlan()
+				if (result)
+					return { ...result, shouldReloadSettings: this.shouldReloadSettings }
+				this.throwIfCancelled()
+				if (showNotice) this.plugin.sync.progress.showProgressModal()
+			}
+		} catch (error) {
+			const rateLimitedUntil = is503Error(error)
+				? Date.now() + REMOTE_RATE_LIMIT_COOLDOWN_MS
+				: undefined
+			if (this.isCancelled || isAbortError(error)) {
+				emitSyncCancelled()
+				this.logger.info('Sync cancelled')
+			} else {
+				emitSyncError(error as Error)
+				this.logger.error('Sync error:', error)
+			}
+			return {
+				completed: false,
+				failedCount: 0,
+				pendingCount: 0,
+				ranTasks: false,
+				shouldReloadSettings: this.shouldReloadSettings,
+				rateLimitedUntil,
+			}
+		}
+	}
 
-			const settings = this.settings
-			const webdav = this.webdav
-			const remoteBaseDir = stdRemotePath(this.options.remoteBaseDir)
-			this.logger.info('[Sync] Endpoint:', {
-				loginMode: settings.loginMode,
-				dav: getNutstoreDavEndpoint(settings),
-				nsdav: getNutstoreNsdavEndpoint(settings),
-				remoteBaseDir,
-			})
-			const syncRecord = new SyncRecord(
-				getDBKey(this.vault.getName(), this.remoteBaseDir),
-				syncRecordKV,
+	/** An undefined result means the root appeared and the plan must be rebuilt. */
+	private async runPlan(): Promise<SyncStartResult | undefined> {
+		const { mode, syncPolicy } = this.options
+		const showNotice = mode === SyncStartMode.MANUAL_SYNC
+		const settings = this.settings
+		const webdav = this.webdav
+		const remoteBaseDir = stdRemotePath(this.options.remoteBaseDir)
+		this.logger.info('[Sync] Endpoint:', {
+			loginMode: settings.loginMode,
+			dav: getNutstoreDavEndpoint(settings),
+			nsdav: getNutstoreNsdavEndpoint(settings),
+			remoteBaseDir,
+		})
+		const syncRecord = this.syncRecord
+		// The probe is read-only, so an unavailable remote can fail before
+		// spending time on the local snapshot.
+		this.throwIfCancelled()
+		this.emitPreparationProgress({ phase: 'checkingRemote' })
+		this.remoteRootExists = await webdav.exists(remoteBaseDir)
+		if (!this.remoteRootExists) await this.localState.traversal.clear()
+
+		// Validate the entire local snapshot before creating directories or resetting records.
+		const localStats = await this.localFS.walk()
+		this.scope.observe(localStats)
+		for (const issue of this.scope.issues) {
+			this.logger.warn(
+				'Subtree unavailable:',
+				issue.path,
+				issue.operation,
+				issue.cause,
 			)
-			const cacheService = new CacheService(this.plugin)
+		}
+		this.throwIfCancelled()
 
-			// The probe is read-only, so an unavailable remote can fail before
-			// spending time on the local snapshot.
-			this.throwIfCancelled()
-			this.emitPreparationProgress({ phase: 'checkingRemote' })
-			let remoteBaseDirExists = await webdav.exists(remoteBaseDir)
-
-			// Validate the entire local snapshot before creating directories or resetting records.
-			const localStats = await this.localFS.walk()
-			if (this.localFS instanceof LocalVaultFileSystem)
-				this.scope = this.localFS.scope
-			this.scope.observe(localStats)
-			for (const issue of this.scope.issues) {
-				this.logger.warn(
-					'Subtree unavailable:',
-					issue.path,
-					issue.operation,
-					issue.cause,
-				)
+		this.emitPreparationProgress({ phase: 'loadingState' })
+		const decider = (() => {
+			switch (syncPolicy) {
+				case SyncPolicy.SendOnly:
+					return new SendOnlySyncDecider(this, syncRecord, localStats)
+				case SyncPolicy.SendOnlyOverrideChanges:
+					return new SendOnlyOverrideChangesSyncDecider(
+						this,
+						syncRecord,
+						localStats,
+					)
+				case SyncPolicy.ReceiveOnly:
+					return new ReceiveOnlySyncDecider(this, syncRecord, localStats)
+				case SyncPolicy.ReceiveOnlyRevertLocalChanges:
+					return new ReceiveOnlyRevertLocalChangesSyncDecider(
+						this,
+						syncRecord,
+						localStats,
+					)
+				case SyncPolicy.TwoWay:
+				default:
+					return new TwoWaySyncDecider(this, syncRecord, localStats)
 			}
-			this.throwIfCancelled()
+		})()
+		this.emitPreparationProgress({ phase: 'analyzing' })
+		const planned = (await decider.decide()).filter((task) =>
+			this.scope.allowsTask(task),
+		)
+		this.throwIfCancelled()
 
-			if (!remoteBaseDirExists) {
-				// Preserve unknown/excluded history while retaining fresh-remote semantics.
-				const records = await syncRecord.getRecords()
-				await syncRecord.setRecords(
-					new Map(
-						[...records].filter(
-							([path, record]) => !this.scope.allowsRecord(path, record),
-						),
-					),
-				)
+		const { ordinary: tasks, conflicts } =
+			syncPolicy === SyncPolicy.TwoWay &&
+			settings.configDirSyncMode === 'all' &&
+			this.conflictStrategy === ConflictStrategy.NSConflict
+				? await planReleases(
+						planned,
+						this.vault.configDir,
+						localStats,
+						this.remoteFs.scanned,
+						this.scope,
+						showNotice,
+					)
+				: { ordinary: planned, conflicts: [] }
+		this.throwIfCancelled()
+		if (!showNotice && conflicts.length) {
+			for (const conflict of conflicts)
+				tasks.push(skipRelease(conflict.dir, conflict.changes[0]))
+			if (this.options.scheduled)
+				new Notice(i18n.t('release.pending', { count: conflicts.length }))
+		}
+
+		this.logger.info('[Sync] Decision:', {
+			releaseConflicts: conflicts.length,
+			push: tasks.filter((t) => t instanceof PushTask).length,
+			pull: tasks.filter((t) => t instanceof PullTask).length,
+			moveRemote: tasks.filter((t) => t instanceof MoveRemoteTask).length,
+			conflict: tasks.filter((t) => t instanceof ConflictResolveTask).length,
+			mkdirRemote: tasks.filter((t) => t instanceof MkdirRemoteTask).length,
+			mkdirLocal: tasks.filter((t) => t instanceof MkdirLocalTask).length,
+			removeLocal: tasks.filter((t) => t instanceof RemoveLocalTask).length,
+			removeRemote: tasks.filter((t) => t instanceof RemoveRemoteTask).length,
+			noop: tasks.filter((t) => t instanceof NoopTask).length,
+			skipped: tasks.filter((t) => t instanceof SkippedTask).length,
+			total: tasks.length,
+		})
+
+		if (tasks.length === 0 && !conflicts.length) {
+			if (!(await this.validateRemoteRoot(false))) return undefined
+			emitEndSync({
+				showNotice,
+				failedCount: 0,
+				scanIssues: this.scope.issues,
+			})
+			return {
+				completed: true,
+				failedCount: 0,
+				pendingCount: 0,
+				ranTasks: false,
 			}
+		}
 
-			while (!remoteBaseDirExists) {
-				if (this.isCancelled) {
-					emitSyncCancelled()
-					return {
-						completed: false,
-						ranTasks: false,
-						shouldReloadSettings: false,
-					}
-				}
-				try {
-					await webdav.createDirectory(this.options.remoteBaseDir, {
-						recursive: true,
-					})
-					break
-				} catch (e) {
-					if (is503Error(e)) {
-						await this.handle503Error(60000)
-						if (this.isCancelled) {
-							emitSyncCancelled()
-							return {
-								completed: false,
-								ranTasks: false,
-								shouldReloadSettings: false,
-							}
-						}
-						remoteBaseDirExists = await webdav.exists(remoteBaseDir)
+		const noopTasks = tasks.filter((t) => t instanceof NoopTask)
+		const skippedTasks = tasks.filter((t) => t instanceof SkippedTask)
+		let confirmedTasks = tasks.filter(
+			(t) => !(t instanceof NoopTask || t instanceof SkippedTask),
+		)
+
+		const firstTaskIdxNeedingConfirmation = confirmedTasks.findIndex(
+			(t) => !(t instanceof CleanRecordTask),
+		)
+
+		if (this.isCancelled) {
+			emitSyncCancelled()
+			return {
+				completed: false,
+				failedCount: 0,
+				pendingCount: 0,
+				ranTasks: false,
+			}
+		}
+
+		let cancelledMoveSources = new Set<string>()
+		const cancelledLocalDeletes = new Set<string>()
+		const chosen: BaseTask[] = []
+		const confirmTasks =
+			this.settings.confirmBeforeSync && firstTaskIdxNeedingConfirmation > -1
+		if (showNotice && (confirmTasks || conflicts.length)) {
+			const initialMoveTasks = confirmedTasks.filter(
+				(t): t is MoveRemoteTask => t instanceof MoveRemoteTask,
+			)
+			const initialRemoveLocalTasks = confirmedTasks.filter(
+				(t): t is RemoveLocalTask => t instanceof RemoveLocalTask,
+			)
+			this.plugin.sync.progress.closeProgressModal()
+			const confirmExec = await closeModalOnAbort(
+				new TaskListConfirmModal(
+					this.app,
+					confirmTasks ? confirmedTasks : [],
+					conflicts,
+				),
+				this.options.signal,
+			).openAndWait()
+			if (confirmExec.confirm) {
+				this.throwIfCancelled()
+				if (confirmTasks) confirmedTasks = confirmExec.tasks
+				const exclude: { path: string; isDir: true }[] = []
+				for (const conflict of conflicts) {
+					const choice = confirmExec.choices.get(conflict.dir) ?? 'skip'
+					if (choice === 'exclude') {
+						exclude.push({ path: conflict.dir, isDir: true })
+					} else if (choice === 'skip') {
+						skippedTasks.push(skipRelease(conflict.dir, conflict.changes[0]))
 					} else {
-						throw e
+						const group = { conflict, state: 'pending' as const }
+						for (const task of releaseTasks(
+							conflict,
+							choice,
+							this.app.fileManager,
+							settings.mobileAppDownloadFileChunkSize,
+						)) {
+							this.releaseGroups.set(task, group)
+							chosen.push(task)
+						}
 					}
 				}
-			}
-
-			this.emitPreparationProgress({ phase: 'loadingState' })
-			await cacheService.restoreRemoteTraversalCacheIfMissing(this.logger)
-			const decider = (() => {
-				switch (syncPolicy) {
-					case SyncPolicy.SendOnly:
-						return new SendOnlySyncDecider(this, syncRecord, localStats)
-					case SyncPolicy.SendOnlyOverrideChanges:
-						return new SendOnlyOverrideChangesSyncDecider(
-							this,
-							syncRecord,
-							localStats,
-						)
-					case SyncPolicy.ReceiveOnly:
-						return new ReceiveOnlySyncDecider(this, syncRecord, localStats)
-					case SyncPolicy.ReceiveOnlyRevertLocalChanges:
-						return new ReceiveOnlyRevertLocalChangesSyncDecider(
-							this,
-							syncRecord,
-							localStats,
-						)
-					case SyncPolicy.TwoWay:
-					default:
-						return new TwoWaySyncDecider(this, syncRecord, localStats)
+				if (exclude.length) {
+					await this.plugin.settingsService.addExcludedFilterPaths(exclude)
+					for (const { path } of exclude) this.scope.protect(path)
+					confirmedTasks = confirmedTasks.filter((t) =>
+						this.scope.allowsTask(t),
+					)
 				}
-			})()
-			this.emitPreparationProgress({ phase: 'analyzing' })
-			const tasks = (await decider.decide()).filter((task) =>
-				this.scope.allowsTask(task),
-			)
-			if (!this.isCancelled) {
-				this.emitPreparationProgress({ phase: 'savingCache' })
-				await cacheService.saveRemoteTraversalCache(
-					this.logger,
-					() => this.isCancelled,
+				const retainedTasks = new Set(confirmedTasks)
+				cancelledMoveSources = new Set(
+					initialMoveTasks
+						.filter((task) => !retainedTasks.has(task))
+						.map((task) => task.fromLocalPath),
 				)
-			}
-			this.throwIfCancelled()
-
-			this.logger.info('[Sync] Decision:', {
-				push: tasks.filter((t) => t instanceof PushTask).length,
-				pull: tasks.filter((t) => t instanceof PullTask).length,
-				moveRemote: tasks.filter((t) => t instanceof MoveRemoteTask).length,
-				conflict: tasks.filter((t) => t instanceof ConflictResolveTask).length,
-				mkdirRemote: tasks.filter((t) => t instanceof MkdirRemoteTask).length,
-				mkdirLocal: tasks.filter((t) => t instanceof MkdirLocalTask).length,
-				removeLocal: tasks.filter((t) => t instanceof RemoveLocalTask).length,
-				removeRemote: tasks.filter((t) => t instanceof RemoveRemoteTask).length,
-				noop: tasks.filter((t) => t instanceof NoopTask).length,
-				skipped: tasks.filter((t) => t instanceof SkippedTask).length,
-				total: tasks.length,
-			})
-
-			if (tasks.length === 0) {
-				emitEndSync({
-					showNotice,
-					failedCount: 0,
-					scanIssues: this.scope.issues,
-				})
-				return {
-					completed: true,
-					ranTasks: false,
-					shouldReloadSettings: false,
+				for (const task of initialRemoveLocalTasks) {
+					if (!retainedTasks.has(task)) {
+						cancelledLocalDeletes.add(task.localPath)
+					}
 				}
-			}
-
-			const noopTasks = tasks.filter((t) => t instanceof NoopTask)
-			const skippedTasks = tasks.filter((t) => t instanceof SkippedTask)
-			let confirmedTasks = tasks.filter(
-				(t) => !(t instanceof NoopTask || t instanceof SkippedTask),
-			)
-
-			const firstTaskIdxNeedingConfirmation = confirmedTasks.findIndex(
-				(t) => !(t instanceof CleanRecordTask),
-			)
-
-			if (this.isCancelled) {
+				this.plugin.sync.progress.showProgressModal()
+			} else {
 				emitSyncCancelled()
 				return {
 					completed: false,
+					failedCount: 0,
+					pendingCount: 0,
 					ranTasks: false,
-					shouldReloadSettings: false,
 				}
 			}
+		}
 
-			let cancelledMoveSources = new Set<string>()
-			if (
-				showNotice &&
-				settings.confirmBeforeSync &&
-				firstTaskIdxNeedingConfirmation > -1
-			) {
-				const initialMoveTasks = confirmedTasks.filter(
-					(t): t is MoveRemoteTask => t instanceof MoveRemoteTask,
-				)
-				this.plugin.sync.progress.closeProgressModal()
-				const confirmExec = await closeModalOnAbort(
-					new TaskListConfirmModal(this.app, confirmedTasks),
+		// Check for RemoveLocalTask during auto-sync and ask for confirmation
+		if (
+			mode === SyncStartMode.AUTO_SYNC &&
+			this.settings.confirmBeforeDeleteInAutoSync
+		) {
+			const removeLocalTasks = confirmedTasks.filter(
+				(t) => t instanceof RemoveLocalTask,
+			)
+			if (removeLocalTasks.length > 0) {
+				new Notice(i18n.t('deleteConfirm.warningNotice'), 3000)
+				const { tasksToDelete, tasksToReupload } = await closeModalOnAbort(
+					new DeleteConfirmModal(this.app, removeLocalTasks),
 					this.options.signal,
 				).openAndWait()
-				if (confirmExec.confirm) {
-					confirmedTasks = confirmExec.tasks
-					const retainedMoves = new Set(confirmedTasks)
-					cancelledMoveSources = new Set(
-						initialMoveTasks
-							.filter((task) => !retainedMoves.has(task))
-							.map((task) => task.fromLocalPath),
-					)
-					this.plugin.sync.progress.showProgressModal()
-				} else {
-					emitSyncCancelled()
-					return {
-						completed: false,
-						ranTasks: false,
-						shouldReloadSettings: false,
+
+				// Create corresponding Push/Mkdir tasks for each task to reupload
+				const mkdirTasksMap = new Map<string, MkdirRemoteTask>()
+				const pushTasks: PushTask[] = []
+				// Cache paths that we've confirmed exist remotely
+				const remoteExistsCache = new Set<string>()
+
+				/**
+				 * Helper function to mark a path and all its parents as existing
+				 */
+				const markPathAndParentsAsExisting = (remotePath: string) => {
+					let current = remotePath
+					while (
+						current &&
+						current !== '.' &&
+						current !== '' &&
+						current !== '/'
+					) {
+						if (remoteExistsCache.has(current)) {
+							break // Already marked, all parents must be marked too
+						}
+						remoteExistsCache.add(current)
+						current = stdRemotePath(dirname(current))
 					}
 				}
-			}
 
-			// Check for RemoveLocalTask during auto-sync and ask for confirmation
-			if (
-				mode === SyncStartMode.AUTO_SYNC &&
-				settings.confirmBeforeDeleteInAutoSync
-			) {
-				const removeLocalTasks = confirmedTasks.filter(
-					(t) => t instanceof RemoveLocalTask,
-				)
-				if (removeLocalTasks.length > 0) {
-					new Notice(i18n.t('deleteConfirm.warningNotice'), 3000)
-					const { tasksToDelete, tasksToReupload } = await closeModalOnAbort(
-						new DeleteConfirmModal(this.app, removeLocalTasks),
-						this.options.signal,
-					).openAndWait()
+				/**
+				 * Helper function to ensure parent directory exists or create mkdir task
+				 */
+				const ensureParentDir = async (
+					localPath: string,
+					remotePath: string,
+				) => {
+					const parentLocalPath = normalizePath(dirname(localPath))
+					const parentRemotePath = stdRemotePath(dirname(remotePath))
 
-					// Create corresponding Push/Mkdir tasks for each task to reupload
-					const reuploadMap = new Map<
-						RemoveLocalTask,
-						PushTask | MkdirRemoteTask
-					>()
-					const mkdirTasksMap = new Map<string, MkdirRemoteTask>()
-					const pushTasks: PushTask[] = []
-					// Cache paths that we've confirmed exist remotely
-					const remoteExistsCache = new Set<string>()
-
-					/**
-					 * Helper function to mark a path and all its parents as existing
-					 */
-					const markPathAndParentsAsExisting = (remotePath: string) => {
-						let current = remotePath
-						while (
-							current &&
-							current !== '.' &&
-							current !== '' &&
-							current !== '/'
-						) {
-							if (remoteExistsCache.has(current)) {
-								break // Already marked, all parents must be marked too
-							}
-							remoteExistsCache.add(current)
-							current = stdRemotePath(dirname(current))
-						}
+					// Root path or vault root, no need to check
+					if (
+						parentLocalPath === '.' ||
+						parentLocalPath === '' ||
+						parentLocalPath === '/'
+					) {
+						return
 					}
 
-					/**
-					 * Helper function to ensure parent directory exists or create mkdir task
-					 */
-					const ensureParentDir = async (
-						localPath: string,
-						remotePath: string,
-					) => {
-						const parentLocalPath = normalizePath(dirname(localPath))
-						const parentRemotePath = stdRemotePath(dirname(remotePath))
-
-						// Root path or vault root, no need to check
-						if (
-							parentLocalPath === '.' ||
-							parentLocalPath === '' ||
-							parentLocalPath === '/'
-						) {
-							return
-						}
-
-						// Already collected in new tasks, no need to check remote
-						if (mkdirTasksMap.has(parentRemotePath)) {
-							return
-						}
-
-						// Check if already exists in original tasks (from decider)
-						const existsInOriginalTasks = tasks.some(
-							(t) =>
-								t instanceof MkdirRemoteTask &&
-								t.remotePath === parentRemotePath,
-						)
-						if (existsInOriginalTasks) {
-							return
-						}
-
-						// Already exists in confirmed tasks, no need to check remote
-						const existsInConfirmedTasks = confirmedTasks.some(
-							(t) =>
-								t instanceof MkdirRemoteTask &&
-								t.remotePath === parentRemotePath,
-						)
-						if (existsInConfirmedTasks) {
-							return
-						}
-
-						// Already confirmed to exist remotely
-						if (remoteExistsCache.has(parentRemotePath)) {
-							return
-						}
-
-						// Check if parent directory exists remotely using webdav.stat
-						try {
-							await webdav.stat(parentRemotePath)
-							// Directory exists, mark it and all parents as existing
-							markPathAndParentsAsExisting(parentRemotePath)
-						} catch (e) {
-							this.logger.error(e)
-							// Directory doesn't exist, create mkdir task
-							// No need to check parent's parent since createDirectory uses recursive: true
-							const mkdirTask = new MkdirRemoteTask({
-								vault: this.vault,
-								webdav: webdav,
-								remoteBaseDir: this.remoteBaseDir,
-								remotePath: parentRemotePath,
-								localPath: parentLocalPath,
-								syncRecord: syncRecord,
-								logger: this.logger,
-							})
-							mkdirTasksMap.set(parentRemotePath, mkdirTask)
-						}
+					// Already collected in new tasks, no need to check remote
+					if (mkdirTasksMap.has(parentRemotePath)) {
+						return
 					}
 
+					// Already exists in confirmed tasks, no need to check remote
+					const existsInConfirmedTasks = confirmedTasks.some(
+						(t) =>
+							t instanceof MkdirRemoteTask &&
+							stdRemotePath(t.remotePath) === parentRemotePath,
+					)
+					if (existsInConfirmedTasks) {
+						return
+					}
+
+					// Already confirmed to exist remotely
+					if (remoteExistsCache.has(parentRemotePath)) {
+						return
+					}
+
+					// Check if parent directory exists remotely using webdav.stat
+					try {
+						await webdav.stat(parentRemotePath)
+						// Directory exists, mark it and all parents as existing
+						markPathAndParentsAsExisting(parentRemotePath)
+					} catch (e) {
+						this.logger.error(e)
+						// Directory doesn't exist, create mkdir task
+						// No need to check parent's parent since createDirectory uses recursive: true
+						const mkdirTask = new MkdirRemoteTask({
+							vault: this.vault,
+							webdav: webdav,
+							remoteBaseDir: this.remoteBaseDir,
+							remotePath: parentRemotePath,
+							localPath: parentLocalPath,
+							syncRecord: syncRecord,
+							logger: this.logger,
+						})
+						mkdirTasksMap.set(parentRemotePath, mkdirTask)
+					}
+				}
+
+				const isReceiveOnly =
+					syncPolicy === SyncPolicy.ReceiveOnly ||
+					syncPolicy === SyncPolicy.ReceiveOnlyRevertLocalChanges
+
+				if (!isReceiveOnly) {
 					for (const task of tasksToReupload) {
 						const stat = await statVaultItem(this.vault, task.localPath)
 						if (!stat) {
@@ -517,241 +589,281 @@ export class NutstoreSync {
 						if (stat.isDir) {
 							// Directory → MkdirRemoteTask
 							const mkdirTask = new MkdirRemoteTask(task.options)
-							reuploadMap.set(task, mkdirTask)
-							mkdirTasksMap.set(task.remotePath, mkdirTask)
+							mkdirTasksMap.set(stdRemotePath(task.remotePath), mkdirTask)
 						} else {
 							// File → PushTask
 							const pushTask = new PushTask(task.options)
-							reuploadMap.set(task, pushTask)
 							pushTasks.push(pushTask)
 						}
 					}
+				}
 
-					const mkdirTasks = Array.from(mkdirTasksMap.values())
+				const mkdirTasks = Array.from(mkdirTasksMap.values())
 
-					// Create set of tasks to delete
-					const deleteTaskSet = new Set(tasksToDelete)
+				// Create set of tasks to delete
+				const deleteTaskSet = new Set(tasksToDelete)
 
-					// Remove parent directory delete tasks for reupload files
-					// If we reupload /a/b/c/file.png, we shouldn't delete /a, /a/b, or /a/b/c
-					for (const reuploadTask of tasksToReupload) {
-						let currentPath = normalizePath(reuploadTask.localPath)
-						// Check all parent paths
-						while (
-							currentPath &&
-							currentPath !== '.' &&
-							currentPath !== '' &&
-							currentPath !== '/'
+				// Remove parent directory delete tasks for reupload files
+				// If we reupload /a/b/c/file.png, we shouldn't delete /a, /a/b, or /a/b/c
+				for (const reuploadTask of tasksToReupload) {
+					let currentPath = normalizePath(reuploadTask.localPath)
+					// Check all parent paths
+					while (
+						currentPath &&
+						currentPath !== '.' &&
+						currentPath !== '' &&
+						currentPath !== '/'
+					) {
+						currentPath = normalizePath(dirname(currentPath))
+						if (
+							currentPath === '.' ||
+							currentPath === '' ||
+							currentPath === '/'
 						) {
-							currentPath = normalizePath(dirname(currentPath))
-							if (
-								currentPath === '.' ||
-								currentPath === '' ||
-								currentPath === '/'
-							) {
+							break
+						}
+						// Find and remove parent directory delete tasks
+						for (const deleteTask of deleteTaskSet) {
+							if (deleteTask.localPath === currentPath) {
+								deleteTaskSet.delete(deleteTask)
 								break
 							}
-							// Find and remove parent directory delete tasks
-							for (const deleteTask of deleteTaskSet) {
-								if (deleteTask.localPath === currentPath) {
-									deleteTaskSet.delete(deleteTask)
-									break
-								}
-							}
 						}
 					}
-
-					// Replace task list, putting mkdir tasks first
-					const otherTasks: BaseTask[] = []
-					const deleteTasks: RemoveLocalTask[] = []
-
-					for (const t of confirmedTasks) {
-						if (!(t instanceof RemoveLocalTask)) {
-							otherTasks.push(t)
-							continue
-						}
-						// If in delete list, keep RemoveLocalTask
-						if (deleteTaskSet.has(t)) {
-							deleteTasks.push(t)
-							continue
-						}
-						// If in reupload list, already in mkdirTasks/pushTasks
-						// If not in any list (user cancelled), skip
-					}
-
-					// Reassemble task list: mkdir → other tasks → push → delete
-					confirmedTasks = [
-						...mkdirTasks,
-						...otherTasks,
-						...pushTasks,
-						...deleteTasks,
-					]
 				}
+
+				// Replace task list, putting mkdir tasks first
+				for (const removeTask of removeLocalTasks) {
+					if (!deleteTaskSet.has(removeTask)) {
+						cancelledLocalDeletes.add(removeTask.localPath)
+					}
+				}
+
+				const otherTasks: BaseTask[] = []
+				const deleteTasks: RemoveLocalTask[] = []
+
+				for (const t of confirmedTasks) {
+					if (!(t instanceof RemoveLocalTask)) {
+						otherTasks.push(t)
+						continue
+					}
+					// If in delete list, keep RemoveLocalTask
+					if (deleteTaskSet.has(t)) {
+						deleteTasks.push(t)
+						continue
+					}
+					// If in reupload list, already in mkdirTasks/pushTasks
+					// If not in any list (user cancelled), skip
+				}
+
+				// Reassemble task list: mkdir → other tasks → push → delete
+				confirmedTasks = [
+					...mkdirTasks,
+					...otherTasks,
+					...pushTasks,
+					...deleteTasks,
+				]
 			}
+		}
 
-			const confirmedTasksUniq = Array.from(
-				new Set([...confirmedTasks, ...noopTasks, ...skippedTasks]),
-			)
+		const confirmedTasksUniq = Array.from(
+			new Set([...confirmedTasks, ...noopTasks, ...skippedTasks]),
+		)
 
-			const optimizedTasks = optimizeTasksForExecution(confirmedTasksUniq, {
+		// Both release folders already exist. Keep their files together and manifest last.
+		const optimizedTasks = [
+			...chosen,
+			...optimizeTasksForExecution(confirmedTasksUniq, {
 				cancelledMoveSources,
-			}).filter((task) => this.scope.allowsTask(task))
+				cancelledLocalDeletes,
+			}),
+		].filter((task) => this.scope.allowsTask(task))
 
-			if (confirmedTasks.length > 500 && Platform.isDesktopApp) {
-				new Notice(i18n.t('sync.suggestUseClientForManyTasks'), 5000)
-			}
+		const totalDisplayableTasks = optimizedTasks.filter(
+			(t) => !(t instanceof NoopTask || t instanceof CleanRecordTask),
+		)
+		this.throwIfCancelled()
+		const hasMutations = optimizedTasks.some(
+			(task) =>
+				!(
+					task instanceof NoopTask ||
+					task instanceof SkippedTask ||
+					task instanceof CleanRecordTask
+				),
+		)
+		if (!(await this.validateRemoteRoot(hasMutations))) return undefined
+		this.throwIfCancelled()
 
-			const totalDisplayableTasks = optimizedTasks.filter(
-				(t) => !(t instanceof NoopTask || t instanceof CleanRecordTask),
+		// Use scan metadata without reading file contents into mobile memory.
+		const largeLocalPaths = new Set(
+			Platform.isMobile
+				? localStats
+						.filter(
+							({ stat }) =>
+								!stat.isDir &&
+								(stat.size ?? 0) > MOBILE_LARGE_UPLOAD_WARNING_BYTES,
+						)
+						.map(({ stat }) => stat.path)
+				: [],
+		)
+
+		// Emit start sync event after all confirmations are done
+		emitStartSync({ showNotice })
+		const progress = {
+			total: totalDisplayableTasks.length,
+			completedCount: 0,
+		}
+		if (progress.total > 0) {
+			emitSyncProgress({
+				...progress,
+				running: null,
+				hasLargeUploads: totalDisplayableTasks.some(
+					(task) =>
+						task instanceof PushTask && largeLocalPaths.has(task.localPath),
+				),
+			})
+		}
+		const chunkSize = 200
+		const taskChunks = chunk(optimizedTasks, chunkSize)
+		const allTasksResult: TaskResult[] = []
+		let rateLimited = false
+		const updateMtimeProgress: UpdateMtimeProgress = {
+			total: countRecordUpdateOperations(optimizedTasks),
+			completed: 0,
+		}
+		const failedMoveSources = new Set<string>()
+		const failedLocalDeleteCollisionKeys = new Set<string>()
+
+		for (const taskChunk of taskChunks) {
+			const chunkResult = await this.execTasks(
+				taskChunk,
+				progress,
+				failedMoveSources,
+				failedLocalDeleteCollisionKeys,
 			)
-
-			// Use scan metadata without reading file contents into mobile memory.
-			const largeLocalPaths = new Set(
-				Platform.isMobile
-					? localStats
-							.filter(
-								({ stat }) =>
-									!stat.isDir && (stat.size ?? 0) > MAX_MOBILE_HASH_BYTES,
-							)
-							.map(({ stat }) => stat.path)
-					: [],
+			allTasksResult.push(...chunkResult)
+			await this.updateMtimeInRecord(
+				taskChunk,
+				chunkResult,
+				updateMtimeProgress,
 			)
-
-			// Emit start sync event after all confirmations are done
-			emitStartSync({ showNotice })
-			const progress = {
-				total: totalDisplayableTasks.length,
-				completedCount: 0,
-			}
-			if (progress.total > 0) {
-				emitSyncProgress({
-					...progress,
-					running: null,
-					hasLargeUploads: totalDisplayableTasks.some(
-						(task) =>
-							task instanceof PushTask && largeLocalPaths.has(task.localPath),
-					),
-				})
-			}
-			const chunkSize = 200
-			const taskChunks = chunk(optimizedTasks, chunkSize)
-			const allTasksResult: TaskResult[] = []
-			let shouldReloadSettings = false
-			const updateMtimeProgress: UpdateMtimeProgress = {
-				total: countRecordUpdateOperations(optimizedTasks),
-				completed: 0,
-			}
-			const failedMoveSources = new Set<string>()
-
-			for (const taskChunk of taskChunks) {
-				const chunkResult = await this.execTasks(
-					taskChunk,
-					progress,
-					failedMoveSources,
-				)
-				allTasksResult.push(...chunkResult)
-				shouldReloadSettings ||= taskChunk.some((task, index) =>
-					this.didTaskReloadPluginSettings(task, chunkResult[index]),
-				)
-				await this.updateMtimeInRecord(
-					taskChunk,
-					chunkResult,
-					updateMtimeProgress,
-				)
-
-				if (this.isCancelled) {
-					break
-				}
-			}
 
 			if (this.isCancelled) {
-				emitSyncCancelled()
-				return {
-					completed: false,
-					ranTasks: false,
-					shouldReloadSettings: false,
-				}
+				break
 			}
-
-			const failedCount = allTasksResult.filter((r) => !r.success).length
-			this.logger.info(
-				`[Sync] Completed: ${allTasksResult.length - failedCount} success, ${failedCount} failed`,
-			)
-			if (failedCount > 0) {
-				this.logger.debug(
-					'[Sync] Failed tasks',
-					allTasksResult.flatMap((result, index) =>
-						result.success
-							? []
-							: [
-									{
-										path: optimizedTasks[index].localPath,
-										error: describeSyncError(result.error),
-									},
-								],
-					),
-				)
-			}
-
-			emitEndSync({ failedCount, showNotice, scanIssues: this.scope.issues })
-			return { completed: true, ranTasks: true, shouldReloadSettings }
-		} catch (error) {
-			const rateLimitedUntil = is503Error(error)
-				? Date.now() + REMOTE_RATE_LIMIT_COOLDOWN_MS
-				: undefined
 			if (
-				this.isCancelled ||
-				error instanceof SyncCancelledError ||
-				isAbortError(error)
+				chunkResult.some(
+					(result) => !result.success && is503Error(result.error),
+				)
 			) {
-				emitSyncCancelled()
-				this.logger.info('Sync cancelled')
-			} else {
-				emitSyncError(error as Error)
-				this.logger.error('Sync error:', error)
+				rateLimited = true
+				break
 			}
+		}
+
+		const failedCount = allTasksResult.filter((r) => !r.success).length
+		const pendingCount = allTasksResult.reduce((count, result, index) => {
+			if (!result.success || !result.skipRecord) return count
+			const task = optimizedTasks[index]
+			return (
+				count +
+				(task instanceof SkippedTask || task instanceof ConflictResolveTask
+					? 1
+					: 0)
+			)
+		}, 0)
+		const has503Failure =
+			rateLimited ||
+			allTasksResult.some((r) => !r.success && is503Error(r.error))
+		const rateLimitedUntil = has503Failure
+			? Date.now() + REMOTE_RATE_LIMIT_COOLDOWN_MS
+			: undefined
+
+		if (this.isCancelled) {
+			emitSyncCancelled()
 			return {
 				completed: false,
-				ranTasks: false,
-				shouldReloadSettings: false,
+				failedCount,
+				pendingCount,
+				ranTasks: allTasksResult.length > 0,
 				rateLimitedUntil,
 			}
-		} finally {
-			this.preparationProgressEnabled = false
-			this.currentLogPrefix = '[[Sync]]'
-			this.currentLogger = createSyncLogger(this.currentLogPrefix)
-			this.subscriptions.forEach((sub) => sub.unsubscribe())
+		}
+
+		const conflictCopyCount = optimizedTasks.reduce(
+			(total, task, index) =>
+				total +
+				(allTasksResult[index]?.success && task instanceof ConflictResolveTask
+					? task.conflictCopyCount
+					: 0),
+			0,
+		)
+		this.logger.info(
+			`[Sync] Completed: ${allTasksResult.length - failedCount} success, ${failedCount} failed`,
+		)
+		if (failedCount > 0) {
+			this.logger.debug(
+				'[Sync] Failed tasks',
+				allTasksResult.flatMap((result, index) =>
+					result.success
+						? []
+						: [
+								{
+									path: optimizedTasks[index].localPath,
+									error: describeSyncError(result.error),
+								},
+							],
+				),
+			)
+		}
+
+		emitEndSync({
+			failedCount,
+			pendingCount,
+			showNotice,
+			scanIssues: this.scope.issues,
+			conflictCopyCount,
+		})
+		return {
+			completed: !rateLimited,
+			failedCount,
+			pendingCount,
+			ranTasks: true,
+			rateLimitedUntil,
 		}
 	}
 
-	private didTaskReloadPluginSettings(task: BaseTask, result?: TaskResult) {
-		if (!result?.success || !this.isPluginSettingsPath(task.localPath)) {
-			return false
+	private async validateRemoteRoot(hasMutations: boolean): Promise<boolean> {
+		if (this.remoteRootExists) return true
+		this.throwIfCancelled()
+		const webdav = this.webdav
+		const root = stdRemotePath(this.remoteBaseDir)
+		if (await webdav.exists(root)) return false
+		if (hasMutations) {
+			const parent = dirname(root)
+			if (parent !== '/')
+				await webdav.createDirectory(stdRemotePath(parent), { recursive: true })
+			try {
+				// A non-recursive MKCOL must fail if the root already exists.
+				await webdav.createDirectory(root)
+			} catch (error) {
+				if (extractHttpStatus(error) === 405 && (await webdav.exists(root)))
+					return false
+				throw error
+			}
 		}
-
-		if (task instanceof PullTask || task instanceof RemoveLocalTask) {
-			return true
-		}
-
-		if (task instanceof ConflictResolveTask) {
-			return [
-				ConflictStrategy.NoConflictMerge,
-				ConflictStrategy.Diff3,
-				ConflictStrategy.ServerPriority,
-			].includes(task.options.strategy)
-		}
-
-		return false
-	}
-
-	private isPluginSettingsPath(localPath: string) {
-		const pluginDir = normalizePath(
-			`${this.vault.configDir}/plugins/${this.plugin.manifest.id}`,
+		this.throwIfCancelled()
+		// This plan was made against an empty remote. Retire only the records
+		// it had authority over, once its missing-root assumption is verified.
+		const records = await this.syncRecord.getRecords()
+		const retained = new Map(
+			[...records].filter(
+				([path, record]) => !this.scope.allowsRecord(path, record),
+			),
 		)
-		return (
-			localPath === `${pluginDir}/data.json` ||
-			localPath === `${pluginDir}/data.local.json`
-		)
+		if (retained.size !== records.size)
+			await this.syncRecord.setRecords(retained)
+		return true
 	}
 
 	/** `progress` counts displayable tasks across chunks; advanced in place. */
@@ -759,6 +871,7 @@ export class NutstoreSync {
 		tasks: BaseTask[],
 		progress: { total: number; completedCount: number },
 		failedMoveSources: Set<string>,
+		failedLocalDeleteCollisionKeys: Set<string>,
 	) {
 		const res: TaskResult[] = []
 		// Filter out NoopTask and CleanRecordTask from total count for progress display
@@ -795,6 +908,11 @@ export class NutstoreSync {
 
 			let taskResult: TaskResult
 			if (
+				(task instanceof PullTask || task instanceof PushTask) &&
+				this.publishedCopies.has(task.localPath)
+			) {
+				taskResult = { success: true, skipRecord: true }
+			} else if (
 				(task instanceof RemoveRemoteTask ||
 					task instanceof RemoveRemoteRecursivelyTask) &&
 				[...failedMoveSources].some(
@@ -812,10 +930,36 @@ export class NutstoreSync {
 						task,
 					),
 				}
+			} else if (
+				task instanceof PullTask &&
+				failedLocalDeleteCollisionKeys.has(getPathCollisionKey(task.localPath))
+			) {
+				this.logger.warn(
+					`[Sync] Skipping pull of ${task.localPath} because a preceding case-colliding local removal failed`,
+				)
+				taskResult = {
+					success: false,
+					skipRecord: true,
+					error: new TaskError(
+						i18n.t('sync.skipReason.path-case-conflict'),
+						task,
+					),
+				}
 			} else {
+				const group = this.releaseGroups.get(task)
 				taskResult = await this.executeWithRetry(task)
+				if (group && !taskResult.success) group.state = 'failed'
+				if (taskResult.success && task instanceof ConflictResolveTask) {
+					for (const path of task.getAdditionalRecordPaths())
+						this.publishedCopies.add(path)
+				}
 				if (task instanceof MoveRemoteTask && !taskResult.success) {
 					failedMoveSources.add(task.fromLocalPath)
+				}
+				if (task instanceof RemoveLocalTask && !taskResult.success) {
+					failedLocalDeleteCollisionKeys.add(
+						getPathCollisionKey(task.localPath),
+					)
 				}
 			}
 
@@ -829,6 +973,7 @@ export class NutstoreSync {
 			)
 
 			res[i] = taskResult
+			this.shouldReloadSettings ||= this.didUpdateAiSettings(task, taskResult)
 			if (isDisplayable) {
 				progress.completedCount++
 				emitSyncProgress({
@@ -855,34 +1000,68 @@ export class NutstoreSync {
 		return res
 	}
 
+	private didUpdateAiSettings(task: BaseTask, result: TaskResult) {
+		const removed = result.success && task instanceof RemoveLocalTask
+		const received =
+			task instanceof ConflictResolveTask
+				? task.didWriteLocalFile
+				: result.success && !result.skipRecord && task instanceof PullTask
+		const dir = this.plugin.manifest?.dir
+		if (!dir || (!removed && !received)) return false
+		const settingsPath = getPathCollisionKey(`${dir}/data.json`)
+		const path = getPathCollisionKey(task.localPath)
+		return path === settingsPath || (removed && isSub(path, settingsPath))
+	}
+
 	/**
-	 * Automatically handle 503 errors and retry task execution
+	 * Retries transient 503 task failures with the shared backoff policy while
+	 * preserving the original failure result once retries are exhausted.
 	 */
 	private async executeWithRetry(task: BaseTask): Promise<TaskResult> {
-		let retryCount = 0
-		while (true) {
-			if (this.isCancelled) {
+		try {
+			return await retryWith503Backoff(
+				async () => {
+					const group = this.releaseGroups.get(task)
+					if (group) {
+						try {
+							if (
+								group.state === 'failed' ||
+								(group.state === 'pending' &&
+									!(await verifyRelease(group.conflict)))
+							) {
+								throw new Error(i18n.t('release.changed'))
+							}
+							group.state = 'verified'
+						} catch (error) {
+							return {
+								success: false,
+								error: toTaskError(error, task),
+							} as const
+						}
+					}
+					return task.exec()
+				},
+				{
+					is503Result: (result) => !result.success && is503Error(result.error),
+					signal: this.signal,
+					initialDelayMs: SYNC_503_RETRY_DELAY_MS,
+					maxDelayMs: 5 * 60_000,
+					maxAttempts: MAX_503_RETRIES,
+					onRetry: (attempt, delayMs) => {
+						this.logger.warn(
+							`[Sync] 503 on ${task.localPath}, retry #${attempt} in ${delayMs / 1000}s`,
+						)
+					},
+				},
+			)
+		} catch (error) {
+			if (this.isCancelled || isAbortError(error)) {
 				return {
 					success: false,
 					error: new TaskError(i18n.t('sync.cancelled'), task),
 				}
 			}
-			const taskResult = await task.exec()
-			if (!taskResult.success && is503Error(taskResult.error)) {
-				retryCount++
-				this.logger.warn(
-					`[Sync] 503 on ${task.localPath}, retry #${retryCount} in 60s`,
-				)
-				await this.handle503Error(60000)
-				if (this.isCancelled) {
-					return {
-						success: false,
-						error: new TaskError(i18n.t('sync.cancelled'), task),
-					}
-				}
-				continue
-			}
-			return taskResult
+			throw error
 		}
 	}
 
@@ -891,28 +1070,17 @@ export class NutstoreSync {
 		results: TaskResult[],
 		progress: UpdateMtimeProgress,
 	) {
-		return updateMtimeInRecordUtil(
-			this.plugin,
-			this.vault,
-			this.remoteBaseDir,
+		return updateMtimeInRecordUtil({
+			vault: this.options.stateVault,
+			syncRecord: this.syncRecord,
+			remoteFs: this.remoteFs,
 			tasks,
 			results,
-			10,
-			this.logger,
+			batch_size: 10,
+			logger: this.logger,
 			progress,
-			this.scope,
-		)
-	}
-
-	private async handle503Error(waitMs: number) {
-		const now = Date.now()
-		const startAt = now + waitMs
-		new Notice(
-			i18n.t('sync.requestsTooFrequent', {
-				time: moment(startAt).format('HH:mm:ss'),
-			}),
-		)
-		await breakableSleep(onCancelSync(), startAt - now)
+			scope: this.scope,
+		})
 	}
 
 	get app() {
@@ -931,19 +1099,7 @@ export class NutstoreSync {
 		return this.options.remoteBaseDir
 	}
 
-	get settings() {
-		return this.plugin.settings
-	}
-
 	get conflictStrategy() {
 		return this.options.conflictStrategy ?? this.settings.conflictStrategy
-	}
-
-	get localSettings() {
-		return this.plugin.localSettings
-	}
-
-	get logger() {
-		return this.currentLogger
 	}
 }

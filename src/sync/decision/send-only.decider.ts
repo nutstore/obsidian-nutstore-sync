@@ -1,5 +1,5 @@
-import { parse as bytesParse } from 'bytes-iec'
-import { hasInvalidChar } from '~/utils/has-invalid-char'
+import { ConflictStrategy } from '../tasks/conflict-resolve.task'
+import { isSub } from '~/utils/is-sub'
 import remotePathToAbsolute from '~/utils/remote-path-to-absolute'
 import { remotePathToLocalPath } from '~/utils/remote-path-to-local-path'
 import {
@@ -8,18 +8,13 @@ import {
 	resolveAndAppendMoveTasks,
 } from '../core/detect-local-moves'
 import { hasFolderContentChanged } from '../core/has-folder-content-changed'
-import { areLooseEqualFiles } from '../core/loose-equality'
-import { getFileChanges, hasFileMetadataChanged } from '../core/file-changes'
-import {
-	collectWalkPaths,
-	shouldCreateCleanRecordTask,
-} from '../core/record-cleanup'
+import { requiresFirstComparison } from '../core/same-size-match'
+import { getFileChanges, hasRemoteFileChanged } from '../core/file-changes'
+import MoveRemoteTask from '../tasks/move-remote.task'
+import PushTask from '../tasks/push.task'
 import { SkipReason } from '../tasks/skipped.task'
 import { BaseTask } from '../tasks/task.interface'
-import {
-	getIgnoredPathsInFolder,
-	hasIgnoredInFolder,
-} from '../utils/has-ignored-in-folder'
+import { prepareDecision } from './prepare-decision'
 import BaseSyncDecider from './base.decider'
 import { SyncDecisionInput } from './sync-decision.interface'
 
@@ -43,130 +38,59 @@ export class SendOnlyOverrideChangesSyncDecider extends BaseSyncDecider {
  * - both exist, local differs → Push
  * - recorded remote-only paths are removed when remote is unchanged; otherwise preserved
  * - unrecorded remote-only paths are preserved unless overrideChanges is enabled
- * Forbidden: Pull, RemoveLocal, MkdirLocal, ConflictResolve
+ * Forbidden: Pull, RemoveLocal, MkdirLocal
  */
 export async function sendOnlyDecider(
 	input: SyncDecisionInput,
 	mode: { overrideChanges: boolean },
 ): Promise<BaseTask[]> {
+	const { logger, syncRecords, remoteBaseDir, taskFactory } = input
 	const {
-		logger,
-		settings,
+		tasks,
+		files,
 		localStats,
 		remoteStats,
-		syncRecords,
-		remoteBaseDir,
-		taskFactory,
-	} = input
+		localByPath,
+		remoteByPath,
+		isBlocked,
+		canRemoveFolder,
+		appendOrphanCleanup,
+		skipOversized,
+		rejectInvalidName,
+	} = prepareDecision(input, mode.overrideChanges)
 
-	let maxFileSize = Infinity
-	const maxFileSizeStr = settings.skipLargeFiles.maxSize.trim()
-	if (maxFileSizeStr !== '') {
-		maxFileSize = bytesParse(maxFileSizeStr, { mode: 'jedec' }) ?? Infinity
-	}
-
-	const localStatsFiltered = localStats
-		.filter((item) => !item.ignored)
-		.map((item) => item.stat)
-	const remoteStatsFiltered = remoteStats
-		.filter((item) => !item.ignored)
-		.map((item) => item.stat)
-
-	const localStatsMap = new Map(
-		localStatsFiltered.map((item) => [item.path, item]),
-	)
-	const remoteStatsMap = new Map(
-		remoteStatsFiltered.map((item) => [item.path, item]),
-	)
-	const mixedPath = new Set([...localStatsMap.keys(), ...remoteStatsMap.keys()])
-
-	const tasks: BaseTask[] = []
 	const removeRemoteFolderTasks: BaseTask[] = []
 	const mkdirRemoteTasks: BaseTask[] = []
 	const removedMoveCandidates: RemovedRemoteFileCandidate[] = []
 	const addedMoveCandidates: AddedLocalFileCandidate[] = []
 
-	const pushLocalFile = (
-		p: string,
-		localSize: number,
-		remoteSize?: number,
-	): boolean => {
-		const taskOptions = {
-			remotePath: p,
-			localPath: p,
-			remoteBaseDir,
-		}
-		if (
-			localSize > maxFileSize ||
-			(remoteSize !== undefined && remoteSize > maxFileSize)
-		) {
-			tasks.push(
-				taskFactory.createSkippedTask({
-					...taskOptions,
-					reason: SkipReason.FileTooLarge,
-					maxSize: maxFileSize,
-					localSize,
-					...(remoteSize === undefined ? {} : { remoteSize }),
-				}),
-			)
-			return false
-		}
-		if (hasInvalidChar(p)) {
-			tasks.push(taskFactory.createFilenameErrorTask(taskOptions))
-			return false
-		}
-		tasks.push(taskFactory.createPushTask(taskOptions))
-		return true
-	}
-
-	const removeRemoteFile = (p: string, remoteSize: number): boolean => {
-		const taskOptions = {
-			remotePath: p,
-			localPath: p,
-			remoteBaseDir,
-		}
-		if (remoteSize > maxFileSize) {
-			tasks.push(
-				taskFactory.createSkippedTask({
-					...taskOptions,
-					reason: SkipReason.FileTooLarge,
-					maxSize: maxFileSize,
-					remoteSize,
-				}),
-			)
-			return false
-		}
-		tasks.push(taskFactory.createRemoveRemoteTask(taskOptions))
-		return true
-	}
-
-	// * sync files
-	for (const p of mixedPath) {
-		const remote = remoteStatsMap.get(p)
-		const local = localStatsMap.get(p)
-		const record = syncRecords.get(p)
-		const taskOptions = {
-			remotePath: p,
-			localPath: p,
-			remoteBaseDir,
-		}
-		if (local?.isDir || remote?.isDir) {
-			continue
-		}
-
+	for (const { path: p, local, remote, options, record } of files()) {
 		if (local && remote) {
-			// In loose mode, same-path same-type same-size files are considered equal.
-			if (!record && areLooseEqualFiles(settings.syncMode, local, remote)) {
-				tasks.push(taskFactory.createNoopTask(taskOptions))
+			if (skipOversized(options, local, remote)) continue
+			if (rejectInvalidName(options)) continue
+			if (requiresFirstComparison(record, local, remote)) {
+				tasks.push(
+					taskFactory.createConflictResolveTask({
+						...options,
+						localStat: local,
+						remoteStat: remote,
+						strategy: mode.overrideChanges
+							? ConflictStrategy.LocalPriority
+							: SkipReason.ConflictInSendOnlyMode,
+					}),
+				)
 				continue
 			}
 			if (!record) {
-				logger.debug({
-					reason: 'both exist without record — push from local',
-					localPath: p,
-					remotePath: remotePathToAbsolute(remoteBaseDir, p),
-				})
-				pushLocalFile(p, local.size, remote.size)
+				if (mode.overrideChanges)
+					tasks.push(taskFactory.createPushTask(options))
+				else
+					tasks.push(
+						taskFactory.createSkippedTask({
+							...options,
+							reason: SkipReason.ConflictInSendOnlyMode,
+						}),
+					)
 				continue
 			}
 			const { localChanged, remoteChanged } = await getFileChanges(
@@ -184,7 +108,7 @@ export async function sendOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
-				pushLocalFile(p, local.size, remote.size)
+				tasks.push(taskFactory.createPushTask(options))
 			} else if (localChanged && remoteChanged && !mode.overrideChanges) {
 				logger.debug({
 					reason: 'both local and remote changed — skip',
@@ -193,7 +117,7 @@ export async function sendOnlyDecider(
 				})
 				tasks.push(
 					taskFactory.createSkippedTask({
-						...taskOptions,
+						...options,
 						reason: SkipReason.ConflictInSendOnlyMode,
 					}),
 				)
@@ -222,67 +146,29 @@ export async function sendOnlyDecider(
 				localPath: p,
 				remotePath: remotePathToAbsolute(remoteBaseDir, p),
 			})
-			if (local.size > maxFileSize || hasInvalidChar(p)) {
-				pushLocalFile(p, local.size)
-			} else {
-				addedMoveCandidates.push({ path: p, local })
-			}
+			if (skipOversized(options, local, remote) || rejectInvalidName(options))
+				continue
+			addedMoveCandidates.push({ path: p, local })
 			continue
 		}
 
-		if (!local && remote) {
-			if (mode.overrideChanges) {
-				logger.debug({
-					reason: 'remote exists, local missing — remove remote',
-					localPath: p,
-					remotePath: remotePathToAbsolute(remoteBaseDir, p),
-				})
-				if (
-					record &&
-					!hasFileMetadataChanged(remote, record.remote) &&
-					remote.size <= maxFileSize
-				) {
-					removedMoveCandidates.push({ path: p, remote, record })
-				} else {
-					removeRemoteFile(p, remote.size)
-				}
-				continue
-			}
-			if (!record) {
-				logger.debug({
-					reason: 'remote-only without record — preserve remote',
-					localPath: p,
-					remotePath: remotePathToAbsolute(remoteBaseDir, p),
-				})
-				continue
-			}
-			const remoteChanged = hasFileMetadataChanged(remote, record.remote)
-			if (!remoteChanged) {
-				logger.debug({
-					reason: 'local deleted, remote unchanged — remove remote',
-					localPath: p,
-					remotePath: remotePathToAbsolute(remoteBaseDir, p),
-				})
-				if (remote.size > maxFileSize) {
-					removeRemoteFile(p, remote.size)
-				} else {
+		if (remote) {
+			if (record && !hasRemoteFileChanged(remote, record.remote)) {
+				if (!skipOversized(options, local, remote)) {
 					removedMoveCandidates.push({ path: p, remote, record })
 				}
-			} else {
-				logger.debug({
-					reason:
-						'local deleted, remote changed — skip to protect remote change',
-					localPath: p,
-					remotePath: remotePathToAbsolute(remoteBaseDir, p),
-				})
+			} else if (mode.overrideChanges) {
+				if (!skipOversized(options, local, remote)) {
+					tasks.push(taskFactory.createRemoveRemoteTask(options))
+				}
+			} else if (record) {
 				tasks.push(
 					taskFactory.createSkippedTask({
-						...taskOptions,
+						...options,
 						reason: SkipReason.DeletedLocallyButChangedRemotely,
 					}),
 				)
 			}
-			continue
 		}
 	}
 
@@ -293,258 +179,64 @@ export async function sendOnlyDecider(
 		tasks,
 	)
 
-	// * clean orphaned records (both local and remote deleted)
-	const localAllPaths = collectWalkPaths(localStats)
-	const remoteAllPaths = collectWalkPaths(remoteStats)
-	for (const [recordPath] of syncRecords) {
-		if (
-			shouldCreateCleanRecordTask(recordPath, localAllPaths, remoteAllPaths)
-		) {
-			tasks.push(
-				taskFactory.createCleanRecordTask({
-					remotePath: recordPath,
-					localPath: recordPath,
-					remoteBaseDir,
-				}),
-			)
-		}
-	}
+	appendOrphanCleanup()
 
-	// * sync folders: remote -> local (override only removes remote folders not in local)
-	for (const remote of remoteStatsFiltered) {
-		if (!remote.isDir) {
-			continue
-		}
+	// A remote directory may be absent locally or be replaced by a local file.
+	for (const remote of remoteStats) {
+		if (!remote.isDir) continue
 		const localPath = remotePathToLocalPath(remoteBaseDir, remote.path)
-		const local = localStatsMap.get(localPath)
+		if (isBlocked(localPath)) continue
+		const local = localByPath.get(localPath)
+		if (local?.isDir) continue
+		const options = { localPath, remotePath: remote.path, remoteBaseDir }
 
-		if (local) {
-			if (!local.isDir) {
-				if (mode.overrideChanges) {
-					if (hasIgnoredInFolder(remote.path, remoteStats)) {
-						const ignoredPaths = getIgnoredPathsInFolder(
-							remote.path,
-							remoteStats,
-						)
-						logger.debug({
-							reason:
-								'skip replacing remote folder with local file (contains ignored items)',
-							remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-							localPath,
-							ignoredPaths,
-						})
-						tasks.push(
-							taskFactory.createSkippedTask({
-								localPath,
-								remotePath: remote.path,
-								remoteBaseDir,
-								reason: SkipReason.FolderContainsIgnoredItems,
-								ignoredPaths,
-							}),
-						)
-						continue
-					}
-					logger.debug({
-						reason: 'replace remote folder with local file',
-						remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-						localPath,
-					})
-					if (pushLocalFile(localPath, local.size)) {
-						removeRemoteFolderTasks.push(
-							taskFactory.createRemoveRemoteTask({
-								localPath: remote.path,
-								remotePath: remote.path,
-								remoteBaseDir,
-							}),
-						)
-					}
-					continue
-				}
-				throw new Error(
-					`Folder conflict: remote path ${remote.path} is a folder but local path ${localPath} is a file`,
-				)
-			}
-		} else {
-			if (mode.overrideChanges) {
-				if (hasIgnoredInFolder(remote.path, remoteStats)) {
-					const ignoredPaths = getIgnoredPathsInFolder(remote.path, remoteStats)
-					logger.debug({
-						reason: 'skip removing remote folder (contains ignored items)',
-						remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-						localPath,
-						ignoredPaths,
-					})
-					tasks.push(
-						taskFactory.createSkippedTask({
-							localPath,
-							remotePath: remote.path,
-							remoteBaseDir,
-							reason: SkipReason.FolderContainsIgnoredItems,
-							ignoredPaths,
-						}),
-					)
-					continue
-				}
-				logger.debug({
-					reason: 'remote folder missing locally — remove remote',
-					remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-					localPath,
-				})
-				removeRemoteFolderTasks.push(
-					taskFactory.createRemoveRemoteTask({
-						localPath: remote.path,
-						remotePath: remote.path,
-						remoteBaseDir,
-					}),
-				)
-				continue
-			}
-			const folderRecord = syncRecords.get(localPath)
-			if (!folderRecord) {
-				logger.debug({
-					reason:
-						'remote folder missing locally without record — preserve remote',
-					remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-					localPath,
-				})
-				continue
-			}
-			const remoteFolderChanged = hasFolderContentChanged(
-				remote.path,
-				remoteStatsFiltered,
-				syncRecords,
-				'remote',
-			)
-			if (!remoteFolderChanged) {
-				if (hasIgnoredInFolder(remote.path, remoteStats)) {
-					const ignoredPaths = getIgnoredPathsInFolder(remote.path, remoteStats)
-					logger.debug({
-						reason: 'skip removing remote folder (contains ignored items)',
-						remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-						localPath,
-						ignoredPaths,
-					})
-					tasks.push(
-						taskFactory.createSkippedTask({
-							localPath,
-							remotePath: remote.path,
-							remoteBaseDir,
-							reason: SkipReason.FolderContainsIgnoredItems,
-							ignoredPaths,
-						}),
-					)
-					continue
-				}
-				logger.debug({
-					reason:
-						'local folder deleted, remote folder unchanged — remove remote',
-					remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-					localPath,
-				})
-				removeRemoteFolderTasks.push(
-					taskFactory.createRemoveRemoteTask({
-						localPath: remote.path,
-						remotePath: remote.path,
-						remoteBaseDir,
-					}),
-				)
-			} else {
-				logger.debug({
-					reason:
-						'local folder deleted, remote folder changed — skip to protect remote change',
-					remotePath: remotePathToAbsolute(remoteBaseDir, remote.path),
-					localPath,
-				})
+		if (!mode.overrideChanges) {
+			if (local || !syncRecords.has(localPath)) continue
+			if (
+				hasFolderContentChanged(remote.path, remoteStats, syncRecords, 'remote')
+			) {
 				tasks.push(
 					taskFactory.createSkippedTask({
-						localPath,
-						remotePath: remote.path,
-						remoteBaseDir,
+						...options,
+						isDir: true,
 						reason: SkipReason.DeletedLocallyButChangedRemotely,
 					}),
 				)
-			}
-		}
-	}
-
-	// * sync folders: local -> remote (create remote folders for local ones)
-	for (const local of localStatsFiltered) {
-		if (!local.isDir) {
-			continue
-		}
-		const remote = remoteStatsMap.get(local.path)
-
-		if (!remote) {
-			const folderRecord = syncRecords.get(local.path)
-			if (folderRecord && !mode.overrideChanges) {
-				logger.debug({
-					reason: 'preserve remote folder deletion until override',
-					localPath: local.path,
-					remotePath: remotePathToAbsolute(remoteBaseDir, local.path),
-				})
 				continue
 			}
-			logger.debug({
-				reason: 'local folder missing remotely — mkdir remote',
-				localPath: local.path,
-				remotePath: remotePathToAbsolute(remoteBaseDir, local.path),
-			})
-			if (hasInvalidChar(local.path)) {
-				tasks.push(
-					taskFactory.createFilenameErrorTask({
-						localPath: local.path,
-						remotePath: local.path,
-						remoteBaseDir,
-					}),
-				)
-			} else {
-				mkdirRemoteTasks.push(
-					taskFactory.createMkdirRemoteTask({
-						localPath: local.path,
-						remotePath: local.path,
-						remoteBaseDir,
-					}),
-				)
-			}
-		} else {
-			if (!remote.isDir) {
-				if (mode.overrideChanges) {
-					logger.debug({
-						reason: 'replace remote file with local folder',
-						localPath: local.path,
-						remotePath: remotePathToAbsolute(remoteBaseDir, local.path),
-					})
-					if (hasInvalidChar(local.path)) {
-						tasks.push(
-							taskFactory.createFilenameErrorTask({
-								localPath: local.path,
-								remotePath: local.path,
-								remoteBaseDir,
-							}),
-						)
-					} else {
-						removeRemoteFolderTasks.push(
-							taskFactory.createRemoveRemoteTask({
-								localPath: local.path,
-								remotePath: local.path,
-								remoteBaseDir,
-							}),
-						)
-						mkdirRemoteTasks.push(
-							taskFactory.createMkdirRemoteTask({
-								localPath: local.path,
-								remotePath: local.path,
-								remoteBaseDir,
-							}),
-						)
-					}
-					continue
-				}
-				throw new Error(
-					`Folder conflict: local path ${local.path} is a folder but remote path ${remote.path} is a file`,
-				)
-			}
 		}
+
+		if (!canRemoveFolder('remote', localPath)) continue
+		if (local) {
+			if (rejectInvalidName(options)) continue
+			tasks.push(taskFactory.createPushTask(options))
+		}
+		removeRemoteFolderTasks.push(
+			taskFactory.createRemoveRemoteTask({ ...options, isDir: true }),
+		)
+	}
+
+	for (const local of localStats) {
+		if (!local.isDir || isBlocked(local.path)) continue
+		const remote = remoteByPath.get(local.path)
+		if (remote?.isDir || (remote && !mode.overrideChanges)) continue
+		if (!mode.overrideChanges && syncRecords.has(local.path)) {
+			const hasPendingDescendantWrite = tasks.some(
+				(task) =>
+					(task instanceof PushTask || task instanceof MoveRemoteTask) &&
+					isSub(local.path, task.localPath),
+			)
+			if (!hasPendingDescendantWrite) continue
+		}
+		const options = {
+			localPath: local.path,
+			remotePath: local.path,
+			remoteBaseDir,
+		}
+		if (rejectInvalidName(options)) continue
+		if (remote)
+			removeRemoteFolderTasks.push(taskFactory.createRemoveRemoteTask(options))
+		mkdirRemoteTasks.push(taskFactory.createMkdirRemoteTask(options))
 	}
 
 	removeRemoteFolderTasks.sort(

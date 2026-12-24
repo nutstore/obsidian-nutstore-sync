@@ -11,22 +11,6 @@ export function collectWalkPaths(
 	return paths
 }
 
-function isWalkResultList(
-	stats: readonly FsWalkResult[] | ReadonlySet<string>,
-): stats is readonly FsWalkResult[] {
-	return Array.isArray(stats)
-}
-
-function containsRecordPath(
-	stats: readonly FsWalkResult[] | ReadonlySet<string>,
-	recordPath: string,
-): boolean {
-	if (isWalkResultList(stats)) {
-		return stats.some((item) => item.stat.path === recordPath)
-	}
-	return stats.has(recordPath)
-}
-
 /**
  * A record is orphaned only when neither complete walk contains its path.
  * Ignored entries still prove existence: filtering controls synchronization,
@@ -34,11 +18,8 @@ function containsRecordPath(
  */
 export function shouldCreateCleanRecordTask(
 	recordPath: string,
-	localStats: readonly FsWalkResult[] | ReadonlySet<string>,
-	remoteStats: readonly FsWalkResult[] | ReadonlySet<string>,
+	localStats: ReadonlySet<string>,
+	remoteStats: ReadonlySet<string>,
 ): boolean {
-	return (
-		!containsRecordPath(localStats, recordPath) &&
-		!containsRecordPath(remoteStats, recordPath)
-	)
+	return !localStats.has(recordPath) && !remoteStats.has(recordPath)
 }

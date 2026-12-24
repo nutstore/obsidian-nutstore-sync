@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Vault, FileManager } from 'obsidian'
 import type { WebDAVClient } from 'webdav'
-import type { SyncRecord } from '~/storage/sync-record'
+import type { SyncRecord } from '~/sync/record'
 import { SyncScope } from './scope'
 import type { BaseTaskOptions } from './tasks/task.interface'
 import RemoveLocalTask from './tasks/remove-local.task'

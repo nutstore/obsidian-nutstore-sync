@@ -1,7 +1,16 @@
-import type { Vault } from 'obsidian'
+import { Platform, type Vault } from 'obsidian'
+import { getMaxHashBytes } from '~/model/stat.model'
+import {
+	type FileSyncRecordModel,
+	type FileStatModel,
+} from '~/migrations/versioned-types'
+import { shouldStoreBase } from '~/sync/core/path-classifier'
+import { sha256Hex } from '~/utils/sha256'
+import { statVaultItem } from '~/utils/stat-vault-item'
+import i18n from '~/i18n'
 import { isAbsolute, join } from 'path-browserify'
 import { WebDAVClient } from 'webdav'
-import { SyncRecord } from '~/storage/sync-record'
+import { SyncRecord } from '~/sync/record'
 import type { SyncLogger } from '~/sync/log'
 import { MaybePromise } from '~/utils/types'
 import { normalizeVaultPath } from '~/utils/normalize-vault-path'
@@ -14,6 +23,7 @@ export interface BaseTaskOptions {
 	localPath: string
 	syncRecord: SyncRecord
 	logger: SyncLogger
+	isDir?: boolean
 }
 
 interface TaskSuccessResult {
@@ -40,6 +50,33 @@ export interface ScopeTarget {
 
 export abstract class BaseTask {
 	constructor(readonly options: BaseTaskOptions) {}
+
+	/** Keep metadata and digest of the bytes transferred, never a later editor revision. */
+	readonly snapshots = new Map<
+		string,
+		Omit<FileSyncRecordModel, 'remote'> & { remote?: FileStatModel }
+	>()
+	protected async capture(
+		bytes: ArrayBuffer,
+		before?: FileStatModel,
+		remote?: FileStatModel,
+	) {
+		const local =
+			before ??
+			(await statVaultItem(this.vault, this.localPath, { adapterOnly: true }))
+		if (!local || local.isDir || local.size !== bytes.byteLength)
+			throw new Error(i18n.t('sync.error.fileChanged'))
+		const key = shouldStoreBase(local.path, this.vault.configDir)
+			? await this.syncRecord.storage.storeBase(bytes)
+			: bytes.byteLength <= getMaxHashBytes(Platform.isMobile)
+				? await sha256Hex(bytes)
+				: undefined
+		this.snapshots.set(local.path, {
+			local,
+			remote,
+			...(key ? { base: { key } } : {}),
+		})
+	}
 
 	get vault() {
 		return this.options.vault
@@ -76,7 +113,18 @@ export abstract class BaseTask {
 	 * it claims the whole subtree; only non-destructive tasks narrow this.
 	 */
 	get scopeTargets(): ScopeTarget[] {
-		return [{ path: this.localPath, subtree: true, isDir: false }]
+		return [
+			{
+				path: this.localPath,
+				subtree: true,
+				isDir: this.options.isDir === true,
+			},
+		]
+	}
+
+	/** Extra paths created by this task that need a fresh record, e.g. conflict copies. */
+	getAdditionalRecordPaths(): string[] {
+		return []
 	}
 
 	abstract exec(): MaybePromise<TaskResult>

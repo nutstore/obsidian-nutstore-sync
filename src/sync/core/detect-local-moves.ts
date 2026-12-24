@@ -1,7 +1,6 @@
 import { dirname } from 'path-browserify'
-import type { StatModel } from '~/model/stat.model'
-import { getRecordContentHash } from '~/model/sync-record.model'
-import { isSameTime } from '~/utils/is-same-time'
+import type { StatModel } from '~/migrations/versioned-types'
+import { hasRemoteFileChanged } from './file-changes'
 import type {
 	SyncDecisionInput,
 	SyncRecordItem,
@@ -26,53 +25,27 @@ export interface MatchedLocalFileMove {
 	expectedLocal: Extract<StatModel, { isDir: false }>
 }
 
-interface IndexedRemovedCandidate {
-	candidate: RemovedRemoteFileCandidate
+interface MoveGroup {
 	hash: string
+	sources: AddedLocalFileCandidate[]
+	destinations: AddedLocalFileCandidate[]
 }
 
-function getDirSegments(filePath: string): string[] {
-	const dir = dirname(filePath)
-	return dir === '.' || dir === '' ? [] : dir.split('/')
+function comparePaths(a: AddedLocalFileCandidate, b: AddedLocalFileCandidate) {
+	return a.path < b.path ? -1 : a.path > b.path ? 1 : 0
 }
 
-function commonPrefixSegmentCount(pathA: string, pathB: string): number {
-	const segsA = getDirSegments(pathA)
-	const segsB = getDirSegments(pathB)
-	const limit = Math.min(segsA.length, segsB.length)
-	let count = 0
-	for (let i = 0; i < limit; i++) {
-		if (segsA[i] !== segsB[i]) break
-		count++
-	}
-	return count
-}
+// A shared directory and basename would mean the same path, excluded up front.
+const MATCH_TIERS: ((file: AddedLocalFileCandidate) => string)[] = [
+	({ local }) => `${local.mtime}\0${local.basename}`,
+	({ path, local }) => `${local.mtime}\0${dirname(path)}`,
+	({ local }) => String(local.mtime),
+	({ local }) => local.basename,
+	({ path }) => dirname(path),
+	() => '',
+]
 
-function compareStrings(a: string, b: string): number {
-	return a < b ? -1 : a > b ? 1 : 0
-}
-
-function scoreMovePair(
-	src: RemovedRemoteFileCandidate,
-	dst: AddedLocalFileCandidate,
-): number {
-	let score = 0
-	if (isSameTime(dst.local.mtime, src.record.local.mtime)) {
-		score += 8
-	}
-	if (dst.local.basename === src.record.local.basename) {
-		score += 4
-	}
-	if (dirname(dst.path) === dirname(src.path)) {
-		score += 2
-	}
-	return score
-}
-
-/**
- * Pairs remote-delete + local-add file candidates that share exact byte size
- * and SHA-256 content hash so local file moves/renames execute as remote MOVE.
- */
+/** Pair remote deletions and local additions by recorded content hash. */
 export async function resolveLocalFileMoves(
 	input: Pick<SyncDecisionInput, 'getLocalContentHash' | 'logger'>,
 	removedCandidates: readonly RemovedRemoteFileCandidate[],
@@ -90,158 +63,96 @@ export async function resolveLocalFileMoves(
 		}
 	}
 
-	const removedBySize = new Map<number, IndexedRemovedCandidate[]>()
-	for (const candidate of removedCandidates) {
-		if (candidate.remote.size <= 0 || candidate.record.local.isDir) {
+	// Unmatched paths are also the fallback tasks. A path on both sides of a
+	// skewed snapshot must never participate in a MOVE chain.
+	const removed = new Map(removedCandidates.map((file) => [file.path, file]))
+	const added = new Map(addedCandidates.map((file) => [file.path, file]))
+	const groups = new Map<number, Map<string, MoveGroup>>()
+	for (const { path, record, remote } of removed.values()) {
+		const { local } = record
+		if (
+			added.has(path) ||
+			local.isDir ||
+			remote.size <= 0 ||
+			local.size !== remote.size ||
+			hasRemoteFileChanged(remote, record.remote)
+		)
 			continue
+		const hash = record.base?.key
+		if (!hash) continue
+		const byHash = groups.get(remote.size) ?? new Map<string, MoveGroup>()
+		groups.set(remote.size, byHash)
+		const group = byHash.get(hash) ?? {
+			hash,
+			sources: [],
+			destinations: [],
 		}
-		if (candidate.record.local.size !== candidate.remote.size) {
-			continue
-		}
-		const hash = getRecordContentHash(candidate.record)
-		if (!hash) {
-			continue
-		}
-		const bucket = removedBySize.get(candidate.remote.size)
-		if (bucket) {
-			bucket.push({ candidate, hash })
-		} else {
-			removedBySize.set(candidate.remote.size, [{ candidate, hash }])
-		}
+		group.sources.push({ path, local })
+		byHash.set(hash, group)
 	}
 
-	if (removedBySize.size === 0) {
-		return {
-			moves: [],
-			remainingRemoved: [...removedCandidates],
-			remainingAdded: [...addedCandidates],
-		}
-	}
-
-	const removedByHash = new Map<string, RemovedRemoteFileCandidate[]>()
-	for (const bucket of removedBySize.values()) {
-		for (const { candidate, hash } of bucket) {
-			const group = removedByHash.get(hash)
-			if (group) {
-				group.push(candidate)
-			} else {
-				removedByHash.set(hash, [candidate])
-			}
-		}
-	}
-
-	const addedByHash = new Map<string, AddedLocalFileCandidate[]>()
-	for (const candidate of addedCandidates) {
-		if (candidate.local.size <= 0 || !removedBySize.has(candidate.local.size)) {
-			continue
-		}
-		let hash: string | null
+	for (const candidate of added.values()) {
+		const byHash = groups.get(candidate.local.size)
+		if (!byHash || removed.has(candidate.path)) continue
 		try {
-			hash = await input.getLocalContentHash(
+			const hash = await input.getLocalContentHash(
 				candidate.path,
 				candidate.local.size,
 			)
+			if (hash) byHash.get(hash)?.destinations.push(candidate)
 		} catch (error) {
 			input.logger.debug({
 				reason: 'failed reading local file for move detection',
 				localPath: candidate.path,
 				error: error instanceof Error ? error.message : String(error),
 			})
-			continue
-		}
-		if (!hash || !removedByHash.has(hash)) {
-			continue
-		}
-		const group = addedByHash.get(hash)
-		if (group) {
-			group.push(candidate)
-		} else {
-			addedByHash.set(hash, [candidate])
 		}
 	}
 
-	const rawMoves: Array<{
-		src: RemovedRemoteFileCandidate
-		dst: AddedLocalFileCandidate
-	}> = []
-
-	for (const [hash, addedGroup] of addedByHash) {
-		const removedGroup = removedByHash.get(hash)
-		if (!removedGroup || removedGroup.length === 0) continue
-
-		const pairs: Array<{
-			src: RemovedRemoteFileCandidate
-			dst: AddedLocalFileCandidate
-			score: number
-			commonDepth: number
-		}> = []
-		for (const src of removedGroup) {
-			for (const dst of addedGroup) {
-				if (src.path === dst.path) continue
-				pairs.push({
-					src,
-					dst,
-					score: scoreMovePair(src, dst),
-					commonDepth: commonPrefixSegmentCount(src.path, dst.path),
-				})
+	const moves: MatchedLocalFileMove[] = []
+	for (const byHash of groups.values()) {
+		for (const { sources, destinations } of byHash.values()) {
+			if (!destinations.length) continue
+			// Sort once. Popping the smallest source avoids a Cartesian product
+			// even when a whole directory contains identical templates.
+			sources.sort(comparePaths).reverse()
+			destinations.sort(comparePaths)
+			for (const keyOf of MATCH_TIERS) {
+				const buckets = new Map<string, string[]>()
+				for (const source of sources) {
+					if (!removed.has(source.path)) continue
+					const key = keyOf(source)
+					const bucket = buckets.get(key)
+					if (bucket) bucket.push(source.path)
+					else buckets.set(key, [source.path])
+				}
+				if (!buckets.size) break
+				for (const destination of destinations) {
+					const { path: toPath, local } = destination
+					if (!added.has(toPath)) continue
+					const fromPath = buckets.get(keyOf(destination))?.pop()
+					if (!fromPath) continue
+					removed.delete(fromPath)
+					added.delete(toPath)
+					moves.push({
+						fromPath,
+						toPath,
+						expectedLocal: local,
+					})
+					input.logger.debug({
+						reason: 'detected local file move',
+						fromPath,
+						toPath,
+						size: local.size,
+					})
+				}
 			}
-		}
-
-		pairs.sort(
-			(a, b) =>
-				b.score - a.score ||
-				b.commonDepth - a.commonDepth ||
-				compareStrings(a.src.path, b.src.path) ||
-				compareStrings(a.dst.path, b.dst.path),
-		)
-
-		const matchedRemoved = new Set<string>()
-		const matchedAdded = new Set<string>()
-		for (const pair of pairs) {
-			if (
-				matchedRemoved.has(pair.src.path) ||
-				matchedAdded.has(pair.dst.path)
-			) {
-				continue
-			}
-			matchedRemoved.add(pair.src.path)
-			matchedAdded.add(pair.dst.path)
-			rawMoves.push({ src: pair.src, dst: pair.dst })
 		}
 	}
-
-	// Guard against overlapping source/destination paths in synthetic or skewed snapshots.
-	const fromPaths = new Set(rawMoves.map(({ src }) => src.path))
-	const toPaths = new Set(rawMoves.map(({ dst }) => dst.path))
-	const safeMoves = rawMoves.filter(
-		({ src, dst }) => !toPaths.has(src.path) && !fromPaths.has(dst.path),
-	)
-
-	const finalRemovedSet = new Set(safeMoves.map(({ src }) => src.path))
-	const finalAddedSet = new Set(safeMoves.map(({ dst }) => dst.path))
-
-	const moves: MatchedLocalFileMove[] = safeMoves.map(({ src, dst }) => {
-		input.logger.debug({
-			reason: 'detected local file move',
-			fromPath: src.path,
-			toPath: dst.path,
-			size: dst.local.size,
-		})
-		return {
-			fromPath: src.path,
-			toPath: dst.path,
-			expectedLocal: dst.local,
-		}
-	})
-
 	return {
 		moves,
-		remainingRemoved: removedCandidates.filter(
-			(candidate) => !finalRemovedSet.has(candidate.path),
-		),
-		remainingAdded: addedCandidates.filter(
-			(candidate) => !finalAddedSet.has(candidate.path),
-		),
+		remainingRemoved: [...removed.values()],
+		remainingAdded: [...added.values()],
 	}
 }
 

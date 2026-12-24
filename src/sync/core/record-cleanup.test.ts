@@ -16,6 +16,14 @@ function entry(path: string, ignored: boolean): FsWalkResult {
 		ignored,
 	}
 }
+function isOrphan(local: FsWalkResult[], remote: FsWalkResult[]) {
+	return shouldCreateCleanRecordTask(
+		recordPath,
+		collectWalkPaths(local),
+		collectWalkPaths(remote),
+	)
+}
+
 type Presence = 'absent' | 'visible' | 'ignored'
 const states: Presence[] = ['absent', 'visible', 'ignored']
 function walk(state: Presence): FsWalkResult[] {
@@ -26,9 +34,9 @@ describe('orphaned synchronization records', () => {
 	for (const local of states) {
 		for (const remote of states) {
 			it(`cleans only after absence on both sides (local ${local}, remote ${remote})`, () => {
-				expect(
-					shouldCreateCleanRecordTask(recordPath, walk(local), walk(remote)),
-				).toBe(local === 'absent' && remote === 'absent')
+				expect(isOrphan(walk(local), walk(remote))).toBe(
+					local === 'absent' && remote === 'absent',
+				)
 			})
 		}
 	}
@@ -39,36 +47,17 @@ describe('orphaned synchronization records', () => {
 			entry(`${recordPath}.archive`, false),
 		]
 		const remote = [entry('Notes 笔记🌿/Other 其他.md', false)]
-		expect(shouldCreateCleanRecordTask(recordPath, local, remote)).toBe(true)
+		expect(isOrphan(local, remote)).toBe(true)
 	})
 
 	it('retains history as inclusion changes until the path disappears from both sides', () => {
 		const local = [entry(recordPath, false)]
 		const remote = [entry(recordPath, true)]
-		expect(shouldCreateCleanRecordTask(recordPath, local, remote)).toBe(false)
+		expect(isOrphan(local, remote)).toBe(false)
 		local[0].ignored = true
-		expect(shouldCreateCleanRecordTask(recordPath, local, remote)).toBe(false)
+		expect(isOrphan(local, remote)).toBe(false)
 		remote[0].ignored = false
-		expect(shouldCreateCleanRecordTask(recordPath, [], remote)).toBe(false)
-		expect(shouldCreateCleanRecordTask(recordPath, [], [])).toBe(true)
-	})
-
-	it('matches array behavior when passed pre-indexed Sets from collectWalkPaths including CJK/Emoji paths', () => {
-		const cjkEmojiPath = '资料库 Vault 🌱/笔记 Note 📘.md'
-		for (const local of states) {
-			for (const remote of states) {
-				const localWalk =
-					local === 'absent' ? [] : [entry(cjkEmojiPath, local === 'ignored')]
-				const remoteWalk =
-					remote === 'absent' ? [] : [entry(cjkEmojiPath, remote === 'ignored')]
-				expect(
-					shouldCreateCleanRecordTask(
-						cjkEmojiPath,
-						collectWalkPaths(localWalk),
-						collectWalkPaths(remoteWalk),
-					),
-				).toBe(local === 'absent' && remote === 'absent')
-			}
-		}
+		expect(isOrphan([], remote)).toBe(false)
+		expect(isOrphan([], [])).toBe(true)
 	})
 })
