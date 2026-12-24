@@ -6,7 +6,11 @@ import i18n from '~/i18n'
 import type {
 	AIDualPathFileOperation,
 	AISinglePathFileOperation,
+	PermissionOperationSignature,
 } from './file-operation'
+
+export type { PermissionOperationSignature }
+export type PermissionScope = 'session' | 'app'
 
 export interface FSSinglePathPermissionRequest {
 	type: 'fs'
@@ -16,6 +20,7 @@ export interface FSSinglePathPermissionRequest {
 	}
 	purpose?: string
 	sessionTitle?: string
+	scope?: PermissionScope
 }
 
 export interface FSDualPathPermissionRequest {
@@ -27,6 +32,7 @@ export interface FSDualPathPermissionRequest {
 	}
 	purpose?: string
 	sessionTitle?: string
+	scope?: PermissionScope
 }
 
 export interface SettingsPermissionRequest {
@@ -38,6 +44,7 @@ export interface SettingsPermissionRequest {
 	}
 	purpose?: string
 	sessionTitle?: string
+	scope?: PermissionScope
 }
 
 export type PermissionRequest =
@@ -59,9 +66,9 @@ export function withPermissionPurpose(
 	return async (request) => permissionGuard({ ...request, purpose })
 }
 
-interface RuntimeAutoApproveOperationStore {
-	has(signature: string): boolean
-	add(signature: string): void
+export interface RuntimeAutoApproveOperationStore {
+	has(signature: PermissionOperationSignature): boolean | Promise<boolean>
+	add(signature: PermissionOperationSignature): void | Promise<void>
 }
 
 function isDualPathRequest(
@@ -75,7 +82,7 @@ function isDualPathRequest(
 
 export function getPermissionRequestOperationSignature(
 	request: PermissionRequest,
-) {
+): PermissionOperationSignature {
 	if (request.type === 'settings') {
 		return `settings:${request.settings.action}`
 	}
@@ -98,6 +105,7 @@ export function createPermissionGuard(
 	runtimeAutoApproveOperationStore?: RuntimeAutoApproveOperationStore,
 	context?: {
 		sessionTitle?: string
+		scope?: PermissionScope
 		modalMountTarget?: ChatModalMountTarget
 		signal?: AbortSignal
 	},
@@ -105,15 +113,18 @@ export function createPermissionGuard(
 	return async (request: PermissionRequest) => {
 		throwIfAborted(context?.signal)
 		const signature = getPermissionRequestOperationSignature(request)
-		if (runtimeAutoApproveOperationStore?.has(signature)) {
+		const approved = runtimeAutoApproveOperationStore?.has(signature)
+		if (approved instanceof Promise ? await approved : approved) {
 			return
 		}
+		throwIfAborted(context?.signal)
 
 		const modal = new AIPermissionModal(
 			app,
 			{
 				...request,
 				sessionTitle: context?.sessionTitle,
+				...(context?.scope ? { scope: context.scope } : {}),
 			},
 			context?.modalMountTarget,
 		)
@@ -138,7 +149,11 @@ export function createPermissionGuard(
 		}
 
 		if (result === 'auto-approve-operation') {
-			runtimeAutoApproveOperationStore?.add(signature)
+			const added = runtimeAutoApproveOperationStore?.add(signature)
+			if (added instanceof Promise) {
+				await added
+				throwIfAborted(context?.signal)
+			}
 		}
 	}
 }

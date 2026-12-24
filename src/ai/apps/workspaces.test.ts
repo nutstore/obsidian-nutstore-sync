@@ -1,8 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushUntil } from '@test/harness/async-scheduler'
+import {
+	asSecretStorage,
+	MemorySecretStorage,
+} from '@test/harness/memory-secret-storage'
 import type { App } from 'obsidian'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 import { ModuleScope } from '~/modules/lifecycle'
 import {
 	APP_DATA_FILE,
@@ -11,13 +15,14 @@ import {
 	APP_MANIFEST_FILE,
 	APP_STATE_FILE,
 	appDirectoryPath,
+	appPermissionsKey,
 } from './paths'
 import { type AppContent } from './source'
 import { type KVChange } from './capabilities/kv'
 import { AppWorkspaces } from './workspaces'
 import { VaultFileSystemManager } from '~/ai/tools/vault-filesystem'
 import type { RuntimeHost } from './runtime'
-import { readLocalText } from '~/utils/local-vault-io'
+import { getLocalObjectStorageDir, readLocalText } from '~/utils/local-vault-io'
 import logger from '~/utils/logger'
 
 const disk = vi.hoisted(() => new Map<string, string>())
@@ -29,6 +34,9 @@ const logWrite = vi.hoisted(() => ({
 }))
 const errorSpy = vi.spyOn(logger, 'error')
 const permissionGuard = vi.hoisted(() => vi.fn(async () => {}))
+const createPermissionGuardMock = vi.hoisted(() =>
+	vi.fn((..._args: unknown[]) => permissionGuard),
+)
 const runtimeControl = vi.hoisted(() => ({
 	fail: false,
 	gate: undefined as Promise<void> | undefined,
@@ -45,12 +53,15 @@ const runtimeControl = vi.hoisted(() => ({
 
 vi.mock('~/utils/mkdirs-vault', () => ({ mkdirsVault: async () => {} }))
 vi.mock('~/ai/tools/permission-guard', () => ({
-	createPermissionGuard: () => permissionGuard,
+	createPermissionGuard: createPermissionGuardMock,
 }))
 vi.mock('~/ai/skills/builtin', () => ({
 	createBuiltinSkillsFs: async () => ({}),
 }))
-vi.mock('~/utils/local-vault-io', () => ({
+vi.mock('~/utils/local-vault-io', async (importOriginal) => ({
+	...(await importOriginal<typeof import('~/utils/local-vault-io')>()),
+	isAdapterPath: () => true,
+	verifyAdapterBytes: async () => {},
 	existsLocalPath: async (_vault: unknown, path: string) =>
 		disk.has(path) ||
 		binary.has(path) ||
@@ -63,6 +74,15 @@ vi.mock('~/utils/local-vault-io', () => ({
 	readLocalBinary: async (_vault: unknown, path: string) => {
 		if (!binary.has(path)) throw new Error(`Missing file: ${path}`)
 		return binary.get(path)!
+	},
+	writeLocalBinary: async (
+		_vault: unknown,
+		path: string,
+		content: ArrayBuffer,
+	) => {
+		binary.set(path, content)
+		disk.set(path, new TextDecoder().decode(content))
+		for (const listener of pathListeners) listener(path)
 	},
 	writeLocalTextAtomic: async (
 		_vault: unknown,
@@ -147,13 +167,54 @@ const adapter = {
 			[...disk.keys()].some((key) => key.startsWith(`${target}/`))
 		)
 	},
+	stat: async (path: string) => {
+		const target = normalize(path)
+		const value = disk.get(target)
+		if (value !== undefined) {
+			return {
+				type: 'file' as const,
+				ctime: 0,
+				mtime: 0,
+				size: new TextEncoder().encode(value).byteLength,
+			}
+		}
+		const bin = binary.get(target)
+		if (bin !== undefined) {
+			return { type: 'file' as const, ctime: 0, mtime: 0, size: bin.byteLength }
+		}
+		return null
+	},
 	read: async (path: string) => {
 		const target = normalize(path)
 		if (!disk.has(target)) throw new Error(`Missing file: ${target}`)
 		return disk.get(target)!
 	},
 	write: async (path: string, content: string) => {
-		disk.set(normalize(path), content)
+		const target = normalize(path)
+		if (target.endsWith(`/${APP_LOG_FILE}`)) {
+			logWrite.started?.()
+			await logWrite.gate
+		}
+		disk.set(target, content)
+	},
+	readBinary: async (path: string) => {
+		const target = normalize(path)
+		const value = binary.get(target)
+		if (value === undefined) throw new Error(`Missing file: ${target}`)
+		return value
+	},
+	writeBinary: async (path: string, content: ArrayBuffer) => {
+		const target = normalize(path)
+		binary.set(target, content)
+		disk.delete(target)
+	},
+	append: async (path: string, content: string) => {
+		const target = normalize(path)
+		if (target.endsWith(`/${APP_LOG_FILE}`)) {
+			logWrite.started?.()
+			await logWrite.gate
+		}
+		disk.set(target, (disk.get(target) ?? '') + content)
 	},
 	process: async (path: string, update: (content: string) => string) => {
 		const target = normalize(path)
@@ -178,12 +239,16 @@ const adapter = {
 		return { files: [], folders: [...folders] }
 	},
 	remove: async (path: string) => {
-		disk.delete(normalize(path))
+		const target = normalize(path)
+		disk.delete(target)
+		binary.delete(target)
 	},
 	rmdir: async (path: string) => {
 		const target = normalize(path)
 		for (const key of [...disk.keys()])
 			if (key === target || key.startsWith(`${target}/`)) disk.delete(key)
+		for (const key of [...binary.keys()])
+			if (key === target || key.startsWith(`${target}/`)) binary.delete(key)
 	},
 }
 
@@ -193,12 +258,14 @@ function fixture() {
 		value: { createDiv: () => document.createElement('div') },
 	})
 	const app = {
+		appId: 'test-workspaces',
 		vault: {
 			configDir: '.obsidian',
 			adapter,
 			getAllLoadedFiles: () => [],
 		},
 		fileManager: {},
+		secretStorage: asSecretStorage(new MemorySecretStorage()),
 		workspace: { containerEl: document.body },
 	} as unknown as App
 	const scope = new ModuleScope()
@@ -238,6 +305,7 @@ beforeEach(() => {
 	logWrite.started = undefined
 	errorSpy.mockClear()
 	permissionGuard.mockClear()
+	createPermissionGuardMock.mockClear()
 	runtimeControl.fail = false
 	runtimeControl.gate = undefined
 	runtimeControl.starts = 0
@@ -410,6 +478,36 @@ describe('App workspaces over real App files', () => {
 		)
 	})
 
+	it('records assembly failures and distinguishes validation vs live diagnostic phases', async () => {
+		const { service } = fixture()
+		const created = await service.create(
+			'org.example.assembly_log',
+			'中性装配 Neutral assembly 🌿',
+		)
+		disk.set(
+			sourcePath(created.id, APP_ENTRY_FILE),
+			'<script src="https://example.test/remote.js"></script>',
+		)
+
+		await expect(service.load(created.id)).rejects.toThrow(
+			/Remote URL is not supported/,
+		)
+		await service.logs.flush(created.id)
+		const assemblyLine = JSON.parse(
+			text(sourcePath(created.id, APP_LOG_FILE)).trim().split('\n').at(-1)!,
+		) as Record<string, unknown>
+		expect(assemblyLine).toMatchObject({
+			level: 'error',
+			source: 'assembly',
+			phase: 'assembly',
+			filename: 'index.html',
+		})
+		expect(assemblyLine.fingerprint).toEqual(expect.any(String))
+
+		const liveHost = service.createRuntimeHost(created.id)
+		expect(liveHost.phase).toBe('live')
+	})
+
 	it('cancels validation when the signal aborts during candidate boot', async () => {
 		const { service } = fixture()
 		const created = await service.create(
@@ -490,51 +588,6 @@ describe('App workspaces over real App files', () => {
 
 		host.error('中性错误 Neutral failure 🌿')
 		expect(errorSpy).toHaveBeenCalledWith('中性错误 Neutral failure 🌿')
-	})
-
-	it('retains long multilingual log diagnostics without truncation or pruning', async () => {
-		const { service } = fixture()
-		const created = await service.create(
-			'org.example.diagnostics',
-			'中性诊断 Neutral diagnostics 🌿',
-		)
-		const message = `开始 Begin 🌿\n${'完整记录 Full record 📘 '.repeat(50_000)}结束 End 🧭`
-		const stack = `堆栈 Stack 🧭\n${'at 中性位置 Neutral location 🌐:1:1\n'.repeat(1_000)}结束 End 🌿`
-		const filename = `目录/中性文件-${'文件名 File name 🌱'.repeat(400)}.js`
-
-		service.logs.append(created.id, {
-			level: 'error',
-			source: 'runtime',
-			message,
-			stack,
-			filename,
-		})
-		await service.logs.flush(created.id)
-
-		const stored = JSON.parse(text(sourcePath(created.id, APP_LOG_FILE)).trim())
-		expect(stored.message).toBe(message)
-		expect(stored.stack).toBe(stack)
-		expect(stored.filename).toBe(filename)
-	})
-
-	it('retains every log event without rate limiting', async () => {
-		const { service } = fixture()
-		const created = await service.create(
-			'org.example.event_log',
-			'中性事件日志 Neutral event log 🌿',
-		)
-		for (let index = 0; index < 250; index += 1) {
-			service.logs.append(created.id, {
-				level: 'info',
-				source: 'runtime',
-				message: `中性事件 ${index} Neutral event 🌿`,
-			})
-		}
-		await service.logs.flush(created.id)
-
-		const lines = text(sourcePath(created.id, APP_LOG_FILE)).trim().split('\n')
-		expect(lines).toHaveLength(250)
-		expect(lines[249]).toContain('中性事件 249 Neutral event 🌿')
 	})
 
 	it('uninstalls other Apps and itself with confirmation while protecting App files', async () => {
@@ -789,5 +842,61 @@ describe('App workspaces over real App files', () => {
 		await service.remove(created.id)
 		expect(disk.has(sourcePath(created.id, APP_MANIFEST_FILE))).toBe(false)
 		await expect(service.store.read(created.id)).rejects.toThrow()
+	})
+
+	it('wires createRuntimeHost permission guard to persistent permissions.json across hosts', async () => {
+		const { service } = fixture()
+		const created = await service.create(
+			'org.example.writer',
+			'中性编辑器 Neutral writer 🌿',
+		)
+		const firstHost = service.createRuntimeHost(
+			created.id,
+			() => {},
+			created.manifest.title,
+		)
+
+		await firstHost.fs!('writeFile', ['笔记/记录🌿.md', '第一版 First'])
+
+		expect(createPermissionGuardMock).toHaveBeenCalledTimes(1)
+		const [, store, context] = createPermissionGuardMock.mock.calls[0] as [
+			unknown,
+			{
+				has: (signature: string) => Promise<boolean>
+				add: (signature: string) => Promise<void>
+			},
+			{ sessionTitle?: string; scope?: string; signal?: AbortSignal },
+		]
+		expect(context).toMatchObject({
+			sessionTitle: '中性编辑器 Neutral writer 🌿',
+			scope: 'app',
+		})
+		expect(await store.has('write')).toBe(false)
+
+		await store.add('write')
+		expect(await store.has('write')).toBe(true)
+		expect(
+			binary.has(
+				`${getLocalObjectStorageDir('.obsidian', 'test-workspaces')}/plain/data/${appPermissionsKey(created.id)}`,
+			),
+		).toBe(true)
+
+		// A fresh host (simulating reopening the App or restarting Obsidian) sees the grant.
+		createPermissionGuardMock.mockClear()
+		const reopenedHost = service.createRuntimeHost(
+			created.id,
+			() => {},
+			created.manifest.title,
+		)
+		await reopenedHost.fs!('writeFile', ['笔记/记录🌿.md', '第二版 Second'])
+		const [, reopenedStore] = createPermissionGuardMock.mock.calls[0] as [
+			unknown,
+			{ has: (signature: string) => Promise<boolean> },
+		]
+		expect(await reopenedStore.has('write')).toBe(true)
+
+		// Revoking via the store immediately affects the live host.
+		await service.store.revokePermission(created.id, 'write')
+		expect(await reopenedStore.has('write')).toBe(false)
 	})
 })

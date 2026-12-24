@@ -10,6 +10,7 @@ import type NutstorePlugin from '~/index'
 import { AppRuntime } from '~/ai/apps/runtime'
 import type { LoadedApp } from '~/ai/apps/workspaces'
 import { appError } from '~/ai/apps/error'
+import AppPermissionsModal from '~/components/AppPermissionsModal'
 import i18n from '~/i18n'
 import logger from '~/utils/logger'
 
@@ -54,11 +55,11 @@ export default class AppView extends ItemView {
 			state && typeof state === 'object'
 				? (Reflect.get(state, 'appId') as unknown)
 				: undefined
+		this.clearRuntime()
 		this.appId = typeof id === 'string' ? id : undefined
 		this.title = undefined
 		this.signature = ''
 		this.renderEpoch++
-		this.clearRuntime()
 		await super.setState(state, result)
 		if (!this.closed) await this.refresh()
 	}
@@ -103,11 +104,31 @@ export default class AppView extends ItemView {
 			return button
 		}
 		action(i18n.t('apps.modify'), 'pencil', async () => {
-			await this.plugin.ai.editApp(this.appId!)
+			const appId = this.appId
+			if (!appId) return
+			await this.plugin.ai.editApp(appId)
+		})
+		action(i18n.t('apps.permissions'), 'shield', async () => {
+			const appId = this.appId
+			if (!appId) return
+			const current = await this.plugin.ai.apps.read(appId)
+			if (this.closed || this.appId !== appId) return
+			const modal = this.plugin.ai.lifecycle.scope.ownModal(
+				new AppPermissionsModal(
+					this.plugin.app,
+					this.plugin.ai.apps,
+					appId,
+					current.manifest.title,
+				),
+			)
+			modal.open()
 		})
 		this.pinButton = action(i18n.t('apps.pin'), 'pin', async () => {
-			const current = await this.plugin.ai.apps.read(this.appId!)
-			await this.plugin.ai.apps.setPinned(this.appId!, !current.state.pinned)
+			const appId = this.appId
+			if (!appId) return
+			const current = await this.plugin.ai.apps.read(appId)
+			if (this.closed || this.appId !== appId) return
+			await this.plugin.ai.apps.setPinned(appId, !current.state.pinned)
 		})
 	}
 	private reportActionError(error: unknown) {
@@ -129,7 +150,7 @@ export default class AppView extends ItemView {
 		const epoch = ++this.epoch
 		try {
 			const loaded = await this.plugin.ai.workspaces.load(appId)
-			if (this.closed || epoch !== this.epoch) return
+			if (this.closed || epoch !== this.epoch || this.appId !== appId) return
 			if (this.pinButton) {
 				const label = i18n.t(loaded.state.pinned ? 'apps.unpin' : 'apps.pin')
 				this.pinButton.setAttribute('title', label)
@@ -161,20 +182,29 @@ export default class AppView extends ItemView {
 			this.signature = signature
 			this.clearRuntime()
 			const placeholder = this.output.createDiv({
-				cls: 'ns-workspace-placeholder',
+				cls: ':uno: ns-workspace-placeholder flex flex-col items-center justify-center gap-3.5 box-border h-full min-h-[220px] max-w-[400px] mx-auto px-6 py-8 text-center break-words',
 			})
 			setIcon(
-				placeholder.createDiv({ cls: 'ns-workspace-placeholder-icon' }),
+				placeholder.createDiv({
+					cls: ':uno: ns-workspace-placeholder-icon flex items-center justify-center w-14 h-14 rounded-[var(--radius-xl)] [&_svg]:w-[26px] [&_svg]:h-[26px]',
+				}),
 				'blocks',
 			)
-			placeholder.createEl('h2', { text: loaded.manifest.title })
-			placeholder.createEl('p', { text: i18n.t('apps.describeApp') })
+			placeholder.createEl('h2', {
+				cls: ':uno: mt-1 mb-0 text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-semibold',
+				text: loaded.manifest.title,
+			})
+			placeholder.createEl('p', {
+				cls: ':uno: m-0 text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.7]',
+				text: i18n.t('apps.describeApp'),
+			})
 			return
 		}
 		void (async () => {
 			// Boot the candidate before swapping, so failing startup keeps the last good App visible.
 			const validated = await this.plugin.ai.workspaces.validate(appId)
-			if (this.closed || epoch !== this.renderEpoch) return
+			if (this.closed || epoch !== this.renderEpoch || this.appId !== appId)
+				return
 			this.signature = JSON.stringify([
 				appId,
 				validated.manifest,
@@ -182,14 +212,20 @@ export default class AppView extends ItemView {
 			])
 			this.updateTitle(validated.manifest.title)
 			this.clearRuntime()
-			const host = this.plugin.ai.workspaces.createRuntimeHost(appId, () => {
-				if (!current()) throw new Error('This App version is no longer active')
-			})
+			const host = this.plugin.ai.workspaces.createRuntimeHost(
+				appId,
+				() => {
+					if (!current())
+						throw new Error('This App version is no longer active')
+				},
+				validated.manifest.title,
+			)
 			const current = () => !this.closed && this.runtime === runtime
 			const runtime: AppRuntime = new AppRuntime(
 				this.output,
 				validated.content,
 				{
+					phase: host.phase,
 					fs: host.fs,
 					ai: host.ai,
 					readKV: async () => {
@@ -224,6 +260,9 @@ export default class AppView extends ItemView {
 	private clearRuntime() {
 		this.runtime?.destroy()
 		this.runtime = undefined
+		if (this.appId) {
+			void this.plugin.ai.workspaces.logs?.flush(this.appId).catch(() => {})
+		}
 		this.output?.empty()
 	}
 	private showError(error: unknown) {
@@ -239,6 +278,9 @@ export default class AppView extends ItemView {
 			this.refreshTimer = undefined
 		}
 		this.runtime?.destroy()
+		if (this.appId) {
+			await this.plugin.ai.workspaces.logs?.flush(this.appId).catch(() => {})
+		}
 		if (this.cssChangeEvent) {
 			this.plugin.app.workspace.offref(this.cssChangeEvent)
 			this.cssChangeEvent = undefined

@@ -5,7 +5,7 @@ import { MountableFs } from '~/ai/tools/bash/mountable-fs'
 import { AppFs } from './fs'
 import { APP_ROOT_DIR, appDirectoryPath } from './paths'
 
-function fixture(readonlyApps = false) {
+function fixture(readonlyApps = false, withPermissionGuard = true) {
 	const disk = new InMemoryFs()
 	const adapter = {
 		exists: (path: string) => disk.exists(`/${path}`),
@@ -49,7 +49,9 @@ function fixture(readonlyApps = false) {
 		},
 		fileManager: {},
 	} as unknown as App
-	const permissionGuard = vi.fn(async () => {})
+	const permissionGuard = withPermissionGuard
+		? vi.fn(async () => {})
+		: undefined
 	const onRead = vi.fn()
 	const appLifecycle = {
 		remove: async (id: string) => {
@@ -103,6 +105,7 @@ describe('App filesystem mount', () => {
 			'data.json',
 			'state.json',
 			'logs.jsonl',
+			'permissions.json',
 			'记录 Notes 🌿.md',
 		]) {
 			await expect(
@@ -115,5 +118,29 @@ describe('App filesystem mount', () => {
 		await fs.rm(root, { recursive: true })
 		expect(await disk.exists(root)).toBe(false)
 		expect(permissionGuard).toHaveBeenCalledTimes(1)
+	})
+
+	it('blocks root rm under readonlyApps without permissionGuard and protects case-variant host/reserved paths', async () => {
+		const { fs, disk } = fixture(true, false)
+		const root = `/${APP_ROOT_DIR}/org.example.notes`
+		await disk.mkdir(root, { recursive: true })
+		await disk.writeFile(`${root}/manifest.json`, '{"id":"org.example.notes"}')
+		await disk.writeFile(`${root}/data.json`, '{"内容":"示例 🌱"}')
+		await disk.writeFile(`${root}/笔记 Notes 📘.md`, '正文 🌱')
+
+		await expect(fs.rm(root, { recursive: true })).rejects.toThrow(/EROFS/)
+		expect(await disk.exists(`${root}/笔记 Notes 📘.md`)).toBe(true)
+
+		for (const variant of [
+			'/.Agents/nutstore-sync/apps/org.example.notes/DATA.JSON',
+			'/.agents/Nutstore-Sync/APPS/org.example.notes/Manifest.json',
+			'/.agents/nutstore-sync/apps/org.example.notes/Logs.Jsonl',
+			'/.agents/nutstore-sync/apps/org.example.notes/INDEX.HTML',
+		]) {
+			await expect(fs.writeFile(variant, '覆盖尝试 🌱')).rejects.toThrow(
+				/EROFS/,
+			)
+			await expect(fs.rm(variant)).rejects.toThrow(/EROFS/)
+		}
 	})
 })
