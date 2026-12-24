@@ -1,16 +1,20 @@
+import type { UserModelMessage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChatSession, LegacyChatSession } from '~/ai/chat/domain'
+import type { ChatAgentState, ChatSession } from '~/ai/chat/types'
+import type { PersistedChatSession } from '~/migrations/versioned-types'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-execution'
 import {
 	migrateChatSession,
-	normalizeLegacySession,
-} from '~/ai/chat/session/session-migration'
+	normalizeFragmentSession,
+	type FragmentSession,
+} from '~/migrations/lsm/chat/session'
 import {
 	decodeChatSessionFromStorage,
 	encodeChatSessionForStorage,
-	type PersistedChatSession,
 } from '~/ai/chat/session/session-persistence'
+import { decodeStoredChatSession } from '~/migrations/lsm/chat/session-storage'
+import { BASH_TMP_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
 
 describe('chat session persistence', () => {
 	it('round-trips prototype-named keys in nested tool JSON without changing prototypes', async () => {
@@ -72,7 +76,7 @@ describe('chat session persistence', () => {
 		)
 		expect(Object.keys(decoded).sort()).toEqual(Object.keys(session).sort())
 	})
-	it('round-trips a subagent model snapshot and accepts legacy agents without one', async () => {
+	it('round-trips a subagent model snapshot and accepts v162 agents without one', async () => {
 		const master = createEmptyMasterAgent(1)
 		master.subagents['neutral-agent'] = {
 			...createEmptyMasterAgent(2),
@@ -412,7 +416,7 @@ describe('chat session persistence', () => {
 		const bareUint16Array = new Uint16Array([0x41, 0x7dfe])
 		const stored = {
 			schemaVersion: 2,
-			id: 'legacy-binary-session',
+			id: 'v162-binary-session',
 			createdAt: 1,
 			updatedAt: 1,
 			binary: {
@@ -433,9 +437,9 @@ describe('chat session persistence', () => {
 					data: 'QQD-fQ',
 				},
 			},
-		} as unknown as PersistedChatSession
+		}
 
-		const decoded = decodeChatSessionFromStorage(stored) as unknown as {
+		const decoded = decodeStoredChatSession(stored) as {
 			binary: {
 				bareUint16Array: Uint16Array
 				dataView: DataView
@@ -453,14 +457,14 @@ describe('chat session persistence', () => {
 		expect(
 			Array.from(new Uint8Array(decoded.binary.uint16Array.buffer)),
 		).toEqual([65, 0, 254, 125])
-		expect(decoded.binary.buffer.constructor.name).toBe('Buffer')
+		expect(decoded.binary.buffer).toBeInstanceOf(Uint8Array)
 		expect(Array.from(decoded.binary.buffer)).toEqual([65, 0, 254, 125])
 	})
 
-	it('restores a legacy V1 ArrayBuffer-backed blob record on decode', async () => {
+	it('restores a v162 V1 ArrayBuffer-backed blob record on decode', async () => {
 		const artifact = {
 			schemaVersion: 2,
-			id: 'legacy',
+			id: 'v162',
 			createdAt: 1,
 			updatedAt: 1,
 			modelFile: {
@@ -474,11 +478,9 @@ describe('chat session persistence', () => {
 				data: new Uint8Array([1, 2, 3]).buffer,
 			},
 		}
-		const decoded = decodeChatSessionFromStorage(
-			artifact as unknown as PersistedChatSession,
-		) as unknown as {
+		const decoded = decodeStoredChatSession(artifact) as {
 			blob: Blob
-			modelFile: { data: Uint8Array }
+			modelFile: { data: ArrayBuffer }
 		}
 		expect(decoded.blob).toBeInstanceOf(Blob)
 		expect(new Uint8Array(await decoded.blob.arrayBuffer())).toEqual(
@@ -490,15 +492,15 @@ describe('chat session persistence', () => {
 		)
 	})
 
-	it('migrates V1 fragments losslessly and is idempotent', () => {
-		const legacy: LegacyChatSession & {
+	it('migrates unversioned fragments and is idempotent', () => {
+		const v162: FragmentSession & {
 			permissions: { allow: Array<{ operation: string; path: string }> }
 		} = {
-			id: 'legacy',
+			id: 'v162',
 			createdAt: 1,
 			updatedAt: 2,
 			permissions: {
-				allow: [{ operation: 'write', path: 'legacy.md' }],
+				allow: [{ operation: 'write', path: 'v162.md' }],
 			},
 			activeFragmentId: 'f2',
 			fragments: [
@@ -529,7 +531,7 @@ describe('chat session persistence', () => {
 				},
 			],
 		}
-		const first = migrateChatSession(legacy)
+		const first = migrateChatSession(v162)
 		expect(first.changed).toBe(true)
 		expect(first.session).not.toHaveProperty('permissions')
 		expect(first.session.subagents.master).not.toHaveProperty('permissionMode')
@@ -543,9 +545,73 @@ describe('chat session persistence', () => {
 		expect(second.session).toBe(first.session)
 	})
 
-	it('normalizes malformed legacy collections before migration', () => {
-		const normalized = normalizeLegacySession({
-			id: 'legacy',
+	it('normalizes legacy virtual operation paths in v2 sessions and subagents', () => {
+		const master = createEmptyMasterAgent(1)
+		master.operations = {
+			updated: [
+				{
+					vaultPath: '/vault/notes/示例.md',
+					operation: 'update',
+					before: { kind: 'file', contentBase64: 'YQo=' },
+				},
+			],
+			created: [
+				{
+					vaultPath: '/tmp/session/result.txt',
+					operation: 'create',
+					before: { kind: 'file' },
+				},
+			],
+		}
+		const child: ChatAgentState = {
+			...createEmptyMasterAgent(2),
+			id: 'neutral-child',
+			type: 'explorer',
+			operations: {
+				created: [
+					{
+						vaultPath: '/vault/child/输出.md',
+						operation: 'create',
+						before: { kind: 'file' },
+					},
+				],
+			},
+		}
+		master.subagents['neutral-child'] = child
+		const session: ChatSession = {
+			schemaVersion: 2,
+			id: 'neutral-v2',
+			createdAt: 1,
+			updatedAt: 2,
+			subagents: { master },
+		}
+
+		const first = migrateChatSession(session)
+		expect(first.changed).toBe(true)
+		expect(
+			first.session.subagents.master.operations.updated.map(
+				(op) => op.vaultPath,
+			),
+		).toEqual(['notes/示例.md'])
+		expect(
+			first.session.subagents.master.operations.created.map(
+				(op) => op.vaultPath,
+			),
+		).toEqual([`${BASH_TMP_MOUNT_POINT}/session/result.txt`])
+		expect(
+			first.session.subagents.master.subagents[
+				'neutral-child'
+			].operations.created.map((op) => op.vaultPath),
+		).toEqual(['child/输出.md'])
+
+		const second = migrateChatSession(first.session)
+		expect(second.changed).toBe(false)
+		expect(second.session).toBe(first.session)
+	})
+
+	it('normalizes malformed v162 collections before migration', () => {
+		const normalized = normalizeFragmentSession({
+			id: 'v162',
 			createdAt: 1,
 			updatedAt: 0,
 			activeFragmentId: 'fragment',
@@ -565,11 +631,71 @@ describe('chat session persistence', () => {
 			readVaultPaths: ['note.md'],
 			messages: [],
 		})
+
+		const migrated = migrateChatSession({
+			id: 'v162',
+			createdAt: 1,
+			updatedAt: 0,
+			activeFragmentId: 'fragment',
+			fragments: [
+				{
+					id: 'fragment',
+					createdAt: 1,
+					updatedAt: 0,
+					readVaultPaths: ['note.md', '', 1],
+					messages: null,
+				},
+			],
+		})
+		expect(migrated.changed).toBe(true)
+		expect(migrated.session.subagents.master.timeline).toEqual([])
+		expect(migrated.session.subagents.master.readVaultPaths).toEqual([
+			'note.md',
+		])
 	})
 
-	it('attaches V1 tool-record metadata once when a message has multiple results', () => {
-		const legacy: LegacyChatSession = {
-			id: 'legacy-tools',
+	it.each(['image', 'file'] as const)(
+		'migrates a v162 session with a %s part and preserves multilingual text',
+		(type) => {
+			const data = 'data:image/png;base64,AA=='
+			const text = '图像说明 🧩'
+			const message: UserModelMessage = {
+				role: 'user',
+				content: [
+					{ type: 'text', text },
+					type === 'image'
+						? { type, image: data, mediaType: 'image/png' }
+						: { type, data, mediaType: 'image/png' },
+				],
+			}
+			const v162: FragmentSession = {
+				id: '会话 🌿',
+				createdAt: 1,
+				updatedAt: 1,
+				activeFragmentId: '片段 📘',
+				fragments: [
+					{
+						id: '片段 📘',
+						createdAt: 1,
+						updatedAt: 1,
+						messages: [{ id: '消息 🧩', createdAt: 1, message }],
+					},
+				],
+			}
+			const { session } = migrateChatSession(v162)
+			expect(session.subagents.master.timeline[0].parts).toEqual([
+				{ type: 'text', text },
+				{
+					type: 'data-model-file',
+					data: { file: { type: 'file', data, mediaType: 'image/png' } },
+				},
+			])
+		},
+	)
+
+	it('attaches fragment tool-record metadata once when a message has multiple results', () => {
+		const v162: FragmentSession = {
+			id: 'v162-tools',
 			createdAt: 1,
 			updatedAt: 2,
 			activeFragmentId: 'fragment',
@@ -620,7 +746,7 @@ describe('chat session persistence', () => {
 			],
 		}
 
-		const master = migrateChatSession(legacy).session.subagents.master
+		const master = migrateChatSession(v162).session.subagents.master
 		expect(master.timeline).toHaveLength(1)
 		expect(
 			master.timeline[0].parts.filter((part) => part.type === 'dynamic-tool'),

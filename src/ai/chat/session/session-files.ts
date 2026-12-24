@@ -1,5 +1,16 @@
+import { chatMetaSchema } from '~/migrations/versioned-types/chat-meta'
+import { isPersistedChatSession } from '~/migrations/versioned-types/chat-session'
 import { normalizePath, type App } from 'obsidian'
-import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
+import { mkdirsVault } from '~/utils/mkdirs-vault'
+import {
+	UnsupportedChatSchemaVersionError,
+	getUnsupportedChatMetaSchemaVersion,
+	getUnsupportedChatSessionSchemaVersion,
+} from '~/ai/chat/session/session-schema'
+import type {
+	ChatMetaFile,
+	ChatSessionFilePayload,
+} from '~/migrations/versioned-types'
 import {
 	readLocalText,
 	removeLocalPath,
@@ -23,31 +34,6 @@ export const CHAT_ROOT_DIR = '.agents/nutstore-sync'
 export const CHAT_SESSIONS_DIR = `${CHAT_ROOT_DIR}/sessions`
 export const CHAT_META_FILENAME = 'chat-meta.json'
 
-export interface ChatSessionFilePayload {
-	/** Whole session snapshot (blobs already base64url-encoded). */
-	session: PersistedChatSession
-	/** Human title stored alongside the snapshot; source of truth per file. */
-	title?: string
-}
-
-export interface ChatMetaSessionInfo {
-	title: string
-	createdAt: number
-	updatedAt: number
-	appId?: string
-}
-
-export interface ChatMetaFile {
-	activeSessionId?: string
-	orderedSessionIds: string[]
-	/**
-	 * Cached per-session index data so the list renders without loading files.
-	 * Backed up by the embedded title inside each session file, so a lost or
-	 * corrupted meta file can always be rebuilt from the session files.
-	 */
-	sessions: Record<string, ChatMetaSessionInfo>
-}
-
 export class SessionFileCorruptError extends Error {
 	constructor(public readonly filePath: string) {
 		super(`Corrupted chat session file: ${filePath}`)
@@ -64,13 +50,7 @@ export function getChatMetaPath() {
 }
 
 export function isChatMetaFile(value: unknown): value is ChatMetaFile {
-	return (
-		!!value &&
-		typeof value === 'object' &&
-		Array.isArray((value as ChatMetaFile).orderedSessionIds) &&
-		typeof (value as ChatMetaFile).sessions === 'object' &&
-		(value as ChatMetaFile).sessions !== null
-	)
+	return chatMetaSchema.safeParse(value).success
 }
 
 /**
@@ -79,6 +59,23 @@ export function isChatMetaFile(value: unknown): value is ChatMetaFile {
  */
 function stringifyJsonFile(value: unknown, pretty = false) {
 	return `${JSON.stringify(value, null, pretty ? 2 : undefined)}\n`
+}
+
+function parseChatFile(content: string, kind: 'session' | 'meta'): unknown {
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(content)
+	} catch {
+		return undefined
+	}
+	const futureVersion =
+		kind === 'session'
+			? getUnsupportedChatSessionSchemaVersion(parsed)
+			: getUnsupportedChatMetaSchemaVersion(parsed)
+	if (futureVersion !== undefined) {
+		throw new UnsupportedChatSchemaVersionError(futureVersion, kind)
+	}
+	return parsed
 }
 
 export class SessionsFileBackend {
@@ -92,24 +89,40 @@ export class SessionsFileBackend {
 		return this.vault.adapter
 	}
 
-	private async ensureSessionsDir() {
+	private async prepareWrite(filePath: string, kind: 'session' | 'meta') {
+		let existing: string
 		try {
-			await this.adapter.mkdir(CHAT_SESSIONS_DIR)
-		} catch {
-			/* directory already exists */
+			existing = await readLocalText(this.vault, filePath)
+		} catch (error) {
+			if (await this.adapter.exists(filePath)) throw error
+			await mkdirsVault(
+				this.vault,
+				kind === 'session' ? CHAT_SESSIONS_DIR : CHAT_ROOT_DIR,
+			)
+			return
 		}
+		parseChatFile(existing, kind)
 	}
 
 	async writeSessionFile(id: string, payload: ChatSessionFilePayload) {
-		await this.ensureSessionsDir()
-		await writeLocalTextAtomic(
-			this.vault,
-			getChatSessionPath(id),
-			stringifyJsonFile(payload),
-		)
+		const filePath = getChatSessionPath(id)
+		await this.prepareWrite(filePath, 'session')
+		await writeLocalTextAtomic(this.vault, filePath, stringifyJsonFile(payload))
+	}
+
+	hasSessionFile(id: string) {
+		return this.adapter.exists(getChatSessionPath(id))
 	}
 
 	async readSessionFile(id: string): Promise<ChatSessionFilePayload> {
+		const payload = await this.readSessionEnvelope(id)
+		if (!isPersistedChatSession(payload.session))
+			throw new SessionFileCorruptError(getChatSessionPath(id))
+		return { session: payload.session, title: payload.title }
+	}
+
+	// The migration reader also accepts fragment sessions without schemaVersion.
+	async readSessionEnvelope(id: string) {
 		const filePath = getChatSessionPath(id)
 		let content: string
 		try {
@@ -121,22 +134,22 @@ export class SessionsFileBackend {
 			}
 			throw new SessionFileCorruptError(filePath)
 		}
-		let parsed: unknown
-		try {
-			parsed = JSON.parse(content)
-		} catch {
-			throw new SessionFileCorruptError(filePath)
-		}
-		if (!parsed || typeof parsed !== 'object') {
-			throw new SessionFileCorruptError(filePath)
-		}
-		const record = parsed as { session?: unknown; title?: unknown }
-		if (!record.session || typeof record.session !== 'object') {
+		const record = parseChatFile(content, 'session')
+		if (
+			!record ||
+			typeof record !== 'object' ||
+			!('session' in record) ||
+			!record.session ||
+			typeof record.session !== 'object'
+		) {
 			throw new SessionFileCorruptError(filePath)
 		}
 		return {
-			session: record.session as PersistedChatSession,
-			title: typeof record.title === 'string' ? record.title : undefined,
+			session: record.session,
+			title:
+				'title' in record && typeof record.title === 'string'
+					? record.title
+					: undefined,
 		}
 	}
 
@@ -161,10 +174,11 @@ export class SessionsFileBackend {
 	}
 
 	async writeMetaFile(meta: ChatMetaFile) {
-		await this.ensureSessionsDir()
+		const filePath = getChatMetaPath()
+		await this.prepareWrite(filePath, 'meta')
 		await writeLocalTextAtomic(
 			this.vault,
-			getChatMetaPath(),
+			filePath,
 			stringifyJsonFile(meta, true),
 		)
 	}
@@ -177,11 +191,7 @@ export class SessionsFileBackend {
 		} catch {
 			return null
 		}
-		try {
-			const parsed = JSON.parse(content)
-			return isChatMetaFile(parsed) ? parsed : null
-		} catch {
-			return null
-		}
+		const parsed = parseChatFile(content, 'meta')
+		return isChatMetaFile(parsed) ? parsed : null
 	}
 }
