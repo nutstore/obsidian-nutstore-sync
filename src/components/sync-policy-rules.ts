@@ -1,10 +1,7 @@
 import createId from '~/utils/create-id'
 import i18n, { resolveI18nTemplate } from '~/i18n'
-import {
-	getConflictStrategyI18nKey,
-	getSyncPolicyI18nKey,
-	type SyncPolicy,
-} from '~/settings'
+import { getConflictStrategyI18nKey, getSyncPolicyI18nKey } from '~/settings'
+import type { SyncPolicy } from '~/migrations/versioned-types'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 
 /** Settings and per-run confirmation share the same localized rule definitions. */

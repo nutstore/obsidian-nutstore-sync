@@ -27,11 +27,6 @@ export function getSyncPreparationText(
 				operation: i18n.t('sync.preparation.analyzing'),
 				detail: '',
 			}
-		case 'savingCache':
-			return {
-				operation: i18n.t('sync.preparation.savingCache'),
-				detail: '',
-			}
 		case 'traversingRemote':
 			break
 	}

@@ -18,6 +18,7 @@ import { BaseTask } from '~/sync/tasks/task.interface'
 export type TaskKind =
 	| 'cleanRecord'
 	| 'merge'
+	| 'initialCheck'
 	| 'filenameError'
 	| 'createLocalDir'
 	| 'createRemoteDir'
@@ -43,7 +44,10 @@ export interface TaskDescriptor {
 
 export function describeTask(task: BaseTask): TaskDescriptor {
 	if (task instanceof CleanRecordTask) return { kind: 'cleanRecord' }
-	if (task instanceof ConflictResolveTask) return { kind: 'merge' }
+	if (task instanceof ConflictResolveTask) {
+		if (task.skipReason) return { kind: 'skip', skipReason: task.skipReason }
+		return { kind: task.options.record ? 'merge' : 'initialCheck' }
+	}
 	if (task instanceof FilenameErrorTask) return { kind: 'filenameError' }
 	if (task instanceof MkdirLocalTask) return { kind: 'createLocalDir' }
 	if (task instanceof MkdirRemoteTask) return { kind: 'createRemoteDir' }
@@ -64,6 +68,8 @@ export function describeTask(task: BaseTask): TaskDescriptor {
 }
 
 const SKIP_REASON_KEYS = {
+	[SkipReason.ReleaseConflict]: 'sync.skipReason.release-conflict',
+	[SkipReason.ManualConflict]: 'sync.skipReason.manual-conflict',
 	[SkipReason.FileTooLarge]: 'sync.skipReason.file-too-large',
 	[SkipReason.FolderContainsIgnoredItems]:
 		'sync.skipReason.folder-contains-ignored-items',
@@ -75,13 +81,18 @@ const SKIP_REASON_KEYS = {
 		'sync.skipReason.deleted-locally-but-changed-remotely',
 	[SkipReason.DeletedRemotelyButChangedLocally]:
 		'sync.skipReason.deleted-remotely-but-changed-locally',
+	[SkipReason.PathTypeConflict]: 'sync.skipReason.path-type-conflict',
+	[SkipReason.PathCaseConflict]: 'sync.skipReason.path-case-conflict',
 } as const satisfies Record<SkipReason, string>
+
+export function getSkipReasonText(skipReason?: SkipReason): string {
+	return skipReason ? i18n.t(SKIP_REASON_KEYS[skipReason]) : ''
+}
 
 /** Localized at call time, so a retained descriptor follows the current language. */
 export function getTaskLabel({ kind, skipReason }: TaskDescriptor): string {
 	if (kind === 'skip') {
-		const reasonText = skipReason ? i18n.t(SKIP_REASON_KEYS[skipReason]) : ''
-		return `${i18n.t('sync.fileOp.skip')}: ${reasonText}`
+		return `${i18n.t('sync.fileOp.skip')}: ${getSkipReasonText(skipReason)}`
 	}
 	return i18n.t(`sync.fileOp.${kind}`)
 }

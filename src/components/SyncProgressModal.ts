@@ -6,13 +6,23 @@ import {
 	removeClassTokens,
 	toggleClassTokens,
 } from '~/utils/class-tokens'
-import { describeSyncError } from '~/utils/describe-sync-error'
+import { describeSyncRunError } from '~/utils/describe-sync-error'
 import {
 	formatTaskDisplayPath,
+	getSkipReasonText,
 	getTaskLabel,
 	type TaskKind,
 } from '~/utils/get-task-name'
+import { compileFilterRules } from '~/utils/glob-match'
+import type { FilterPathTarget } from '~/utils/filter-rules'
 import { getSyncPreparationText } from '~/utils/sync-preparation-text'
+import {
+	applyIgnoreButtonState,
+	areTargetsExcluded,
+	executeIgnoreTargets,
+	getTaskIgnoreTargets,
+	type SyncFilterRuleController,
+} from './sync-filter-ignore'
 import NutstorePlugin from '..'
 import {
 	emitCancelSync,
@@ -30,6 +40,7 @@ import {
 
 const TASK_ICONS: Record<TaskKind, string> = {
 	cleanRecord: 'archive-x',
+	initialCheck: 'search',
 	merge: 'git-merge',
 	filenameError: 'refresh-cw-off',
 	createLocalDir: 'folder-plus',
@@ -95,6 +106,12 @@ const STATUS_VIEWS: Record<
 		title: ({ failedCount }) =>
 			i18n.t('sync.completeWithFailed', { failedCount }),
 	},
+	needsAttention: {
+		tone: 'warning',
+		icon: 'circle-help',
+		title: ({ pendingCount }) =>
+			i18n.t('sync.needsAttention', { count: pendingCount ?? 0 }),
+	},
 	error: {
 		tone: 'error',
 		icon: 'circle-x',
@@ -115,6 +132,10 @@ export default class SyncProgressModal extends Modal {
 	private scanIssuesSummary!: HTMLDivElement
 	private scanIssuesText!: HTMLSpanElement
 	private scanIssuesButton!: ButtonComponent
+	private conflictCopySummary!: HTMLDivElement
+	private conflictCopyText!: HTMLSpanElement
+	private conflictCopyButton!: ButtonComponent
+	private progressCard!: HTMLDivElement
 	private progressBar!: HTMLDivElement
 	private progressText!: HTMLDivElement
 	private progressLabel!: HTMLDivElement
@@ -131,7 +152,14 @@ export default class SyncProgressModal extends Modal {
 	/** What `filesList` currently shows, so updates only add what is new. */
 	private renderedRecords?: readonly SyncTaskRecord[]
 	private renderedCount = 0
+	private failuresFirst = false
 	private inFlightRow: HTMLElement | null = null
+	private isOpen = false
+	private ignoreRows: Array<{
+		targets: FilterPathTarget[]
+		button: HTMLButtonElement
+		pending: boolean
+	}> = []
 	private updateMtimeSubscription: Subscription
 	private stopButtonComponent!: ButtonComponent
 	private hideButtonComponent!: ButtonComponent
@@ -148,6 +176,7 @@ export default class SyncProgressModal extends Modal {
 		super(plugin.app)
 		this.updateMtimeSubscription = onSyncUpdateMtimeProgress().subscribe(
 			(progress) => {
+				if (this.plugin.sync.progress.isShowingRetainedRun()) return
 				this.updateCacheProgress(progress.total, progress.completed)
 			},
 		)
@@ -200,9 +229,21 @@ export default class SyncProgressModal extends Modal {
 			this.scanIssuesButton.setButtonText(i18n.t('scanIssues.view'))
 		}
 
+		const conflictCopyCount = run.conflictCopyCount ?? 0
+		this.conflictCopySummary.toggle(conflictCopyCount > 0)
+		if (conflictCopyCount > 0) {
+			this.conflictCopyText.setText(
+				i18n.t('conflictResolver.syncNotice', { count: conflictCopyCount }),
+			)
+			this.conflictCopyButton.setButtonText(
+				i18n.t('conflictResolver.syncNoticeAction'),
+			)
+		}
+
 		this.updateHeader(run, preparationText?.operation)
 		this.updateControls(state)
 		this.modalEl.dataset.state = state
+		this.progressCard.toggle(state !== 'error' || run.total > 0)
 		this.modalEl.dataset.preparationPhase = preparation?.traversal?.phase ?? ''
 		const hasStatusDetails =
 			state === 'preparing'
@@ -267,7 +308,7 @@ export default class SyncProgressModal extends Modal {
 		)
 
 		if (state === 'error' && run.error) {
-			this.statusMessage.setText(describeSyncError(run.error))
+			this.statusMessage.setText(describeSyncRunError(run.error))
 			this.statusMessage.show()
 		} else {
 			this.statusMessage.hide()
@@ -297,18 +338,36 @@ export default class SyncProgressModal extends Modal {
 		completed,
 		current,
 		currentInFlight,
+		status,
+		failedCount,
 	}: SyncRunSnapshot) {
-		if (completed !== this.renderedRecords) {
+		const failuresFirst = !isSyncRunActive(status) && failedCount > 0
+		if (
+			completed !== this.renderedRecords ||
+			failuresFirst !== this.failuresFirst
+		) {
+			this.failuresFirst = failuresFirst
 			this.filesList.empty()
 			this.renderedRecords = completed
 			this.renderedCount = 0
 			this.inFlightRow = null
+			this.ignoreRows = []
 		}
 		this.inFlightRow?.remove()
 		this.inFlightRow = null
-		for (; this.renderedCount < completed.length; this.renderedCount++) {
-			const record = completed[this.renderedCount]
+		const records =
+			failuresFirst && this.renderedCount === 0
+				? [
+						...completed.filter((record) => record.success),
+						...completed.filter((record) => !record.success),
+					]
+				: completed
+		for (; this.renderedCount < records.length; this.renderedCount++) {
+			const record = records[this.renderedCount]
 			this.renderTaskRow(record, record.success ? 'success' : 'failed')
+		}
+		if (this.ignoreRows.length > 0) {
+			this.refreshIgnoreButtons()
 		}
 		// An ended run has no task in flight, even if one was the last to start.
 		if (current && currentInFlight) {
@@ -415,57 +474,130 @@ export default class SyncProgressModal extends Modal {
 		)
 	}
 
+	public refreshIgnoreButtons(): void {
+		if (!this.isOpen || this.ignoreRows.length === 0) return
+		const compiled = compileFilterRules(this.plugin.settings.filterRules.rules)
+		for (const row of this.ignoreRows) {
+			applyIgnoreButtonState(row.button, {
+				ignored: areTargetsExcluded(row.targets, compiled),
+				pending: row.pending,
+				disabled: row.targets.length === 0,
+			})
+		}
+	}
+
+	private getFilterController(): SyncFilterRuleController {
+		return {
+			getRules: () => this.plugin.settings.filterRules.rules,
+			ignoreTargets: (targets) =>
+				this.plugin.settingsService.addExcludedFilterPaths(targets),
+		}
+	}
+
+	private async handleIgnoreRow(
+		displayPath: string,
+		row: {
+			targets: FilterPathTarget[]
+			button: HTMLButtonElement
+			pending: boolean
+		},
+	): Promise<void> {
+		if (row.pending || row.button.disabled || row.targets.length === 0) {
+			return
+		}
+		row.pending = true
+		row.button.disabled = true
+		try {
+			await executeIgnoreTargets(
+				this.getFilterController(),
+				row.targets,
+				displayPath,
+			)
+		} finally {
+			row.pending = false
+			this.refreshIgnoreButtons()
+		}
+	}
+
 	private renderTaskRow(
 		file: SyncTaskRef | SyncTaskRecord,
 		status: 'in-progress' | 'success' | 'failed',
 	): HTMLElement {
+		const isSkip = file.kind === 'skip'
 		const iconCls =
 			status === 'in-progress'
-				? ':uno: text-[var(--text-warning)]'
+				? ':uno: inline-flex items-center justify-center shrink-0 text-[var(--text-warning)] [&_svg]:size-3.5'
 				: status === 'failed'
-					? ':uno: text-[var(--text-error)]'
-					: ':uno: text-[var(--text-muted)]'
+					? ':uno: inline-flex items-center justify-center shrink-0 text-[var(--text-error)] [&_svg]:size-3.5'
+					: isSkip
+						? ':uno: inline-flex items-center justify-center shrink-0 text-[var(--text-warning)] [&_svg]:size-3.5'
+						: ':uno: inline-flex items-center justify-center shrink-0 text-[var(--text-muted)] [&_svg]:size-3.5'
 		const labelCls =
 			status === 'failed'
-				? ':uno: text-[var(--text-error)]'
-				: ':uno: text-[var(--text-normal)]'
+				? ':uno: nutstore-sync-progress__file-label shrink-0 w-[4.5rem] md:w-24 font-medium text-[var(--text-error)]'
+				: ':uno: nutstore-sync-progress__file-label shrink-0 w-[4.5rem] md:w-24 font-medium text-[var(--text-normal)]'
 
 		const item = this.filesList.createDiv({
-			cls: ':uno: flex items-center p-1 rounded text-2.5 gap-2 hover:bg-[var(--background-secondary)]',
+			cls: ':uno: nutstore-sync-progress__file-row flex items-center gap-2 px-2 py-1.5 rounded-[var(--radius-s)] text-size-[var(--font-ui-smaller)] leading-[1.4] transition-colors duration-120 hover:bg-[var(--background-secondary)]',
 		})
 
 		const icon = item.createSpan({ cls: iconCls })
 		setIcon(icon, TASK_ICONS[file.kind])
 
-		const typeLabel = item.createSpan({
-			cls: `:uno: flex-none w-17 md:w-24 font-500 ${labelCls}`,
-		})
-		typeLabel.setText(getTaskLabel(file))
+		const typeLabel = item.createSpan({ cls: labelCls })
+		typeLabel.setText(isSkip ? i18n.t('sync.fileOp.skip') : getTaskLabel(file))
 
-		const detail = item.createDiv({ cls: ':uno: flex-1 min-w-0' })
+		const detail = item.createDiv({
+			cls: ':uno: flex-auto min-w-0',
+		})
+		const displayPath = formatTaskDisplayPath(file)
 		detail
-			.createDiv({ cls: ':uno: break-all' })
-			.setText(i18n.t('sync.filePath', { path: formatTaskDisplayPath(file) }))
+			.createDiv({ cls: ':uno: text-[var(--text-normal)] break-words' })
+			.setText(i18n.t('sync.filePath', { path: displayPath }))
 		const error = 'error' in file ? file.error : undefined
-		if (status === 'failed' && error) {
+		const note =
+			status === 'failed'
+				? error
+				: isSkip
+					? getSkipReasonText(file.skipReason)
+					: undefined
+		if (note) {
 			detail
 				.createDiv({
-					cls: ':uno: break-all text-[var(--text-muted)]',
+					cls: ':uno: nutstore-sync-progress__file-note mt-0.5 text-[var(--text-muted)] text-[0.92em] break-words',
 				})
-				.setText(error)
+				.setText(note)
 		}
+
+		if (status === 'failed' || (status === 'success' && isSkip)) {
+			const targets = getTaskIgnoreTargets(file)
+			if (targets.length > 0) {
+				const button = item.createEl('button', {
+					cls: 'ns-sync-ignore-btn nutstore-sync-progress__ignore-btn',
+					attr: { type: 'button' },
+				})
+				const rowState = { targets, button, pending: false }
+				button.addEventListener('click', () => {
+					void this.handleIgnoreRow(displayPath, rowState)
+				})
+				this.ignoreRows.push(rowState)
+			}
+		}
+
 		this.filesList.prepend(item)
 		return item
 	}
 
 	onOpen() {
+		this.isOpen = true
+		this.ignoreRows = []
 		const { contentEl } = this
 		contentEl.empty()
 		this.modalEl.addClass('nutstore-sync-progress-modal')
 		contentEl.addClass('nutstore-sync-progress-modal__content')
 
 		const container = contentEl.createDiv({
-			cls: 'nutstore-sync-progress',
+			cls: ':uno: nutstore-sync-progress flex flex-col flex-auto min-h-0 gap-4 pb-4 overflow-y-auto',
 		})
 
 		const title = this.titleEl
@@ -480,30 +612,32 @@ export default class SyncProgressModal extends Modal {
 		})
 		setIcon(statusIcon, 'loader-circle')
 		const titleText = title.createSpan({
-			cls: 'nutstore-sync-progress__title-text',
+			cls: ':uno: nutstore-sync-progress__title-text flex-1 min-w-0 overflow-hidden m-0 text-[var(--text-normal)] text-size-[var(--font-ui-large)] leading-[1.3] break-words',
 		})
 		titleText.setText(i18n.t('sync.progressTitle'))
 
 		const statusSection = container.createDiv({
-			cls: 'nutstore-sync-progress__status',
+			cls: ':uno: nutstore-sync-progress__status flex flex-col shrink-0 gap-1 mx-6',
 		})
 
 		const currentFile = statusSection.createDiv({
-			cls: 'nutstore-sync-progress__current-file',
+			cls: ':uno: nutstore-sync-progress__current-file truncate text-[var(--text-muted)] font-mono text-size-[var(--font-ui-small)] empty:hidden',
 		})
 
 		const statusMessage = statusSection.createDiv({
-			cls: 'nutstore-sync-progress__summary',
+			cls: ':uno: nutstore-sync-progress__summary text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.5]',
 		})
 		statusMessage.hide()
 
 		// The warning title stays short for narrow screens; this explanation owns
 		// the count and the consequence for both devices.
 		const scanIssuesSummary = container.createDiv({
-			cls: 'nutstore-sync-progress__scan-issues',
+			cls: ':uno: nutstore-sync-progress__scan-issues flex flex-wrap items-center justify-between gap-3 mx-6 px-4 py-3 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-l)] text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.5]',
 		})
 		scanIssuesSummary.hide()
-		this.scanIssuesText = scanIssuesSummary.createSpan()
+		this.scanIssuesText = scanIssuesSummary.createSpan({
+			cls: ':uno: flex-[1_1_14rem] min-w-0 break-words',
+		})
 		// The list is opened on demand while this modal is up, so it never stacks
 		// on top of the progress the user is watching.
 		this.scanIssuesButton = new ButtonComponent(scanIssuesSummary).onClick(() =>
@@ -512,23 +646,37 @@ export default class SyncProgressModal extends Modal {
 			),
 		)
 
-		const progressCard = container.createDiv({
-			cls: 'nutstore-sync-progress__card',
+		const conflictCopySummary = container.createDiv({
+			cls: ':uno: nutstore-sync-progress__scan-issues flex flex-wrap items-center justify-between gap-3 mx-6 px-4 py-3 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-l)] text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.5]',
 		})
+		conflictCopySummary.hide()
+		this.conflictCopyText = conflictCopySummary.createSpan({
+			cls: ':uno: flex-[1_1_14rem] min-w-0 break-words',
+		})
+		this.conflictCopyButton = new ButtonComponent(conflictCopySummary).onClick(
+			() => {
+				this.close()
+				void this.plugin.sync.openConflictResolver()
+			},
+		)
+
+		const progressCard = (this.progressCard = container.createDiv({
+			cls: ':uno: nutstore-sync-progress__card flex flex-col shrink-0 gap-4 mx-6 p-4 rounded-[var(--radius-xl)]',
+		}))
 		const progressSection = progressCard.createDiv({
-			cls: 'nutstore-sync-progress__primary',
+			cls: ':uno: nutstore-sync-progress__primary flex flex-col gap-2.5',
 		})
 
 		const progressMeta = progressSection.createDiv({
-			cls: 'nutstore-sync-progress__meta',
+			cls: ':uno: nutstore-sync-progress__meta flex items-baseline justify-between gap-3',
 		})
 		const progressLabel = progressMeta.createDiv({
-			cls: 'nutstore-sync-progress__label',
+			cls: ':uno: nutstore-sync-progress__label font-semibold text-[var(--text-normal)] text-size-[var(--font-ui-small)]',
 		})
 		progressLabel.id = createId('accessible-label')
 		progressLabel.setText(i18n.t('sync.progressLabel'))
 		const progressText = progressMeta.createDiv({
-			cls: 'nutstore-sync-progress__bar-label',
+			cls: ':uno: nutstore-sync-progress__bar-label shrink-0 text-[var(--nutstore-progress-accent)] text-size-[var(--font-ui-small)] font-semibold tabular-nums',
 		})
 
 		const progressBarContainer = progressSection.createDiv({
@@ -547,26 +695,29 @@ export default class SyncProgressModal extends Modal {
 		progressBarContainer.setAttribute('aria-labelledby', progressLabel.id)
 		this.progressTrack = progressBarContainer
 		this.progressHint = progressSection.createDiv({
-			cls: 'nutstore-sync-progress__hint',
+			cls: ':uno: nutstore-sync-progress__hint text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.5]',
 		})
 		this.largeUploadHint = progressSection.createDiv({
-			cls: 'nutstore-sync-progress__hint nutstore-sync-progress__large-upload-hint',
+			cls: ':uno: nutstore-sync-progress__hint nutstore-sync-progress__large-upload-hint text-[var(--text-warning)] text-size-[var(--font-ui-smaller)] font-medium leading-[1.5]',
 			text: i18n.t('sync.mobileLargeUploadHint', {
 				setting: i18n.t('settings.skipLargeFiles.name'),
 			}),
 		})
 		this.largeUploadHint.hide()
 		this.scanStats = progressSection.createDiv({
-			cls: 'nutstore-sync-progress__stats',
+			cls: ':uno: nutstore-sync-progress__stats grid grid-cols-3 gap-2 pt-2',
 		})
 		const createScanStat = (label: string): HTMLDivElement => {
 			const stat = this.scanStats.createDiv({
 				cls: 'nutstore-sync-progress__stat',
 			})
 			const count = stat.createDiv({
-				cls: 'nutstore-sync-progress__stat-count',
+				cls: ':uno: nutstore-sync-progress__stat-count text-[var(--text-normal)] text-2xl font-semibold tabular-nums leading-[1.3] break-words',
 			})
-			stat.createDiv({ cls: 'nutstore-sync-progress__stat-label', text: label })
+			stat.createDiv({
+				cls: ':uno: nutstore-sync-progress__stat-label mt-1 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.4] break-words',
+				text: label,
+			})
 			return count
 		}
 		this.scannedCount = createScanStat(
@@ -581,7 +732,7 @@ export default class SyncProgressModal extends Modal {
 
 		// Cache progress section
 		const cacheProgressSection = progressCard.createDiv({
-			cls: 'nutstore-sync-progress__cache',
+			cls: ':uno: nutstore-sync-progress__cache flex flex-col mt-0.5 pt-3.5 border-t border-t-solid border-[var(--background-modifier-border)] gap-2 text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 		})
 		this.cacheProgressSection = cacheProgressSection
 		this.cacheProgressSection.hide()
@@ -590,10 +741,10 @@ export default class SyncProgressModal extends Modal {
 		this.cacheCurrentOperation.hide()
 
 		const cacheProgressMeta = cacheProgressSection.createDiv({
-			cls: 'nutstore-sync-progress__meta',
+			cls: ':uno: nutstore-sync-progress__meta flex items-baseline justify-between gap-3',
 		})
 		const cacheProgressLabel = cacheProgressMeta.createDiv({
-			cls: 'nutstore-sync-progress__label',
+			cls: ':uno: nutstore-sync-progress__label font-semibold text-[var(--text-normal)] text-size-[var(--font-ui-small)]',
 		})
 		cacheProgressLabel.setText(i18n.t('sync.cacheProgressLabel'))
 
@@ -606,11 +757,11 @@ export default class SyncProgressModal extends Modal {
 			cls: 'nutstore-sync-progress__bar',
 		})
 		this.cacheProgressText = cacheProgressMeta.createDiv({
-			cls: 'nutstore-sync-progress__bar-label',
+			cls: ':uno: nutstore-sync-progress__bar-label shrink-0 text-[var(--nutstore-progress-accent)] text-size-[var(--font-ui-small)] font-semibold tabular-nums',
 		})
 
 		const filesSection = container.createDiv({
-			cls: 'nutstore-sync-progress__files',
+			cls: ':uno: nutstore-sync-progress__files flex flex-auto flex-col gap-2 min-h-0 mx-6 overflow-hidden',
 		})
 
 		const filesList = filesSection.createDiv({
@@ -622,6 +773,7 @@ export default class SyncProgressModal extends Modal {
 		this.statusSection = statusSection
 		this.statusMessage = statusMessage
 		this.scanIssuesSummary = scanIssuesSummary
+		this.conflictCopySummary = conflictCopySummary
 		this.progressBar = progressBar
 		this.progressText = progressText
 		this.progressLabel = progressLabel
@@ -631,7 +783,7 @@ export default class SyncProgressModal extends Modal {
 		this.filesSection = filesSection
 
 		const footerButtons = contentEl.createDiv({
-			cls: 'nutstore-sync-progress__footer',
+			cls: ':uno: nutstore-sync-progress__footer flex justify-end gap-2 shrink-0 px-6 pt-4 pb-5 border-t border-t-solid border-[var(--background-modifier-border)]',
 		})
 
 		const stopButton = new ButtonComponent(footerButtons)
@@ -656,6 +808,8 @@ export default class SyncProgressModal extends Modal {
 	}
 
 	onClose(): void {
+		this.isOpen = false
+		this.ignoreRows = []
 		this.updateMtimeSubscription.unsubscribe()
 		const { contentEl } = this
 		contentEl.empty()

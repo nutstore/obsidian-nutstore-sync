@@ -1,9 +1,9 @@
 import type { ScanIssue } from '~/sync/scope'
 import { throttle } from 'es-toolkit/compat'
 import { Notice } from 'obsidian'
-import FailedTasksModal from '../components/FailedTasksModal'
 import ScanIssuesModal from '../components/ScanIssuesModal'
 import SyncProgressModal from '../components/SyncProgressModal'
+import type { SyncFilterRuleController } from '../components/sync-filter-ignore'
 import {
 	onEndSync,
 	onCancelSync,
@@ -35,6 +35,8 @@ export type SyncRunStatus =
 	| 'partialScan'
 	/** Everything was scanned, but some tasks failed. */
 	| 'failedTasks'
+	/** The run completed while some paths were deliberately left untouched. */
+	| 'needsAttention'
 	| 'error'
 	| 'cancelled'
 
@@ -71,10 +73,24 @@ export interface SyncRunSnapshot {
 	currentInFlight: boolean
 	hasLargeUploads?: boolean
 	failedCount: number
+	pendingCount?: number
 	scanIssues: readonly ScanIssue[]
+	conflictCopyCount?: number
 	/** The failure that stopped the run, when its status is `error`. */
 	error?: Error
 }
+
+const emptyRun = (startedAt = Date.now()) =>
+	({
+		startedAt,
+		total: 0,
+		completed: [],
+		current: null,
+		currentInFlight: false,
+		failedCount: 0,
+		pendingCount: 0,
+		scanIssues: [],
+	}) satisfies Omit<SyncRunSnapshot, 'status' | 'preparation'>
 
 const toRef = (task: BaseTask): SyncTaskRef => ({
 	...describeTask(task),
@@ -92,7 +108,6 @@ export class ProgressService extends BaseService {
 		return this.retainedModalRun ?? this.run
 	}
 	private scanIssuesModal: ScanIssuesModal | null = null
-	private failedTasksModal: FailedTasksModal | null = null
 
 	/** `null` until the first run of this session starts. */
 	public run: SyncRunSnapshot | null = null
@@ -123,15 +138,10 @@ export class ProgressService extends BaseService {
 				}
 				this.records = []
 				this.run = {
+					...emptyRun(),
 					status: 'preparing',
-					startedAt: Date.now(),
 					preparation: { phase: 'checkingRemote' },
-					total: 0,
 					completed: this.records,
-					current: null,
-					currentInFlight: false,
-					failedCount: 0,
-					scanIssues: [],
 				}
 				if (showNotice) this.showProgressModal()
 				else this.updateModal()
@@ -148,22 +158,48 @@ export class ProgressService extends BaseService {
 					status: this.run.status === 'cancelling' ? 'cancelling' : 'syncing',
 				})
 			}),
-			onEndSync().subscribe(({ failedCount, showNotice, scanIssues = [] }) => {
-				const ended = this.finish({
-					// An unread subtree outranks failed tasks: it may hide more work.
-					status:
-						scanIssues.length > 0
-							? 'partialScan'
-							: failedCount > 0
-								? 'failedTasks'
-								: 'complete',
+			onEndSync().subscribe(
+				({
 					failedCount,
-					scanIssues,
-				})
-				if (ended) this.presentOutcome(showNotice)
-			}),
-			onSyncError().subscribe((error) => {
-				this.finish({ status: 'error', error })
+					pendingCount = 0,
+					showNotice,
+					scanIssues = [],
+					conflictCopyCount = 0,
+				}) => {
+					const ended = this.finish({
+						// An unread subtree outranks failed tasks: it may hide more work.
+						status:
+							scanIssues.length > 0
+								? 'partialScan'
+								: failedCount > 0
+									? 'failedTasks'
+									: pendingCount > 0
+										? 'needsAttention'
+										: 'complete',
+						failedCount,
+						pendingCount,
+						scanIssues,
+						conflictCopyCount,
+					})
+					if (ended) this.presentOutcome(showNotice)
+				},
+			),
+			onSyncError().subscribe(({ error, phase }) => {
+				if (
+					phase === 'beforeRun' &&
+					(!this.run || !isSyncRunActive(this.run.status))
+				) {
+					const now = Date.now()
+					if (this.progressModal) this.retainedModalRun ??= this.run
+					this.run = {
+						...emptyRun(now),
+						status: 'error',
+						preparation: null,
+						endedAt: now,
+						error,
+					}
+					this.updateModal()
+				} else this.finish({ status: 'error', error })
 			}),
 			onSyncCancelled().subscribe(() => {
 				this.finish({ status: 'cancelled' })
@@ -188,8 +224,8 @@ export class ProgressService extends BaseService {
 
 	/**
 	 * Closes the run in progress. Every run opens with a preparing event, so an
-	 * outcome with no active run is a duplicate or a failure before any run began;
-	 * neither replaces the last real run.
+	 * run outcome without an active run is a duplicate; it never replaces the
+	 * latest run. Explicit preflight errors are recorded separately above.
 	 */
 	private finish(
 		outcome: Pick<SyncRunSnapshot, 'status'> & Partial<SyncRunSnapshot>,
@@ -212,10 +248,52 @@ export class ProgressService extends BaseService {
 	 */
 	private presentOutcome(showNotice: boolean) {
 		if ((this.progressModal && !this.retainedModalRun) || !this.run) return
+		const conflictCopyCount = this.run.conflictCopyCount ?? 0
+		if (conflictCopyCount > 0) {
+			this.showConflictCopyNotice(conflictCopyCount)
+		}
 		if (this.run.status === 'partialScan') this.showScanIssues()
 		else if (!showNotice) return
-		else if (this.run.status === 'failedTasks') this.showFailedTasks()
-		else new Notice(i18n.t('sync.complete'))
+		else if (
+			this.run.status === 'failedTasks' ||
+			this.run.status === 'needsAttention'
+		)
+			this.showProgressModal()
+		else if (conflictCopyCount === 0) new Notice(i18n.t('sync.complete'))
+	}
+
+	private showConflictCopyNotice(count: number) {
+		const summary = i18n.t('conflictResolver.syncNotice', { count })
+		if (typeof createFragment !== 'function') {
+			new Notice(summary, 10_000)
+			return
+		}
+		let notice: Notice | undefined
+		const fragment = createFragment((el) => {
+			el.createSpan({ text: `${summary} ` })
+			const action = el.createEl('a', {
+				text: i18n.t('conflictResolver.syncNoticeAction'),
+				href: '#',
+			})
+			action.addEventListener('click', (event) => {
+				event.preventDefault()
+				notice?.hide()
+				void this.plugin.sync.openConflictResolver()
+			})
+		})
+		notice = new Notice(fragment, 10_000)
+	}
+
+	private createFilterController(): SyncFilterRuleController {
+		return {
+			getRules: () => this.plugin.settings.filterRules.rules,
+			ignoreTargets: async (targets) => {
+				const added =
+					await this.plugin.settingsService.addExcludedFilterPaths(targets)
+				this.progressModal?.refreshIgnoreButtons()
+				return added
+			},
+		}
 	}
 
 	/** One list at a time: a later run refreshes the open list instead of stacking. */
@@ -224,17 +302,12 @@ export class ProgressService extends BaseService {
 			this.scanIssuesModal.update(issues)
 			return
 		}
-		this.scanIssuesModal = new ScanIssuesModal(this.plugin.app, issues)
-		this.scanIssuesModal.open()
-	}
-
-	private showFailedTasks() {
-		this.failedTasksModal?.close()
-		this.failedTasksModal = new FailedTasksModal(
+		this.scanIssuesModal = new ScanIssuesModal(
 			this.plugin.app,
-			this.run?.completed.filter((record) => !record.success) ?? [],
+			issues,
+			this.createFilterController(),
 		)
-		this.failedTasksModal.open()
+		this.scanIssuesModal.open()
 	}
 
 	private patch(changes: Partial<SyncRunSnapshot>) {
@@ -272,6 +345,10 @@ export class ProgressService extends BaseService {
 		return this.progressModal !== null
 	}
 
+	public isShowingRetainedRun(): boolean {
+		return this.retainedModalRun !== null
+	}
+
 	public closeProgressModal() {
 		if (this.progressModal) {
 			this.progressModal.close()
@@ -285,8 +362,6 @@ export class ProgressService extends BaseService {
 		this.closeProgressModal()
 		this.scanIssuesModal?.close()
 		this.scanIssuesModal = null
-		this.failedTasksModal?.close()
-		this.failedTasksModal = null
 		this.updateModal.cancel()
 	}
 }
