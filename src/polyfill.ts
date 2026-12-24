@@ -1,6 +1,7 @@
 // This module initializes the plugin's WebView realm. Tests provide a window
 // explicitly instead of making the production runtime depend on Node globals.
 import { Gunzip, Inflate, Unzlib } from 'fflate'
+import { throwIfAborted } from './utils/abort'
 
 interface ProcessLike {
 	cwd: () => string
@@ -9,6 +10,7 @@ interface ProcessLike {
 
 type RuntimeWindow = Window & {
 	process?: ProcessLike
+	AbortSignal?: typeof AbortSignal
 	TransformStream?: typeof TransformStream
 	DecompressionStream?: typeof DecompressionStream
 }
@@ -47,6 +49,16 @@ if (typeof runtimeGlobal.queueMicrotask !== 'function') {
 			}, 0)
 		})
 	}
+}
+
+if (
+	typeof runtimeGlobal.AbortSignal === 'function' &&
+	typeof runtimeGlobal.AbortSignal.prototype.throwIfAborted !== 'function'
+) {
+	runtimeGlobal.AbortSignal.prototype.throwIfAborted =
+		function throwIfAbortedMethod() {
+			throwIfAborted(this)
+		}
 }
 
 /**

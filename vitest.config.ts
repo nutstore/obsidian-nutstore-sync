@@ -1,5 +1,35 @@
+import { readFileSync } from 'node:fs'
+import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import solid from 'unplugin-solid/vite'
+
+const LAZY_JSON_SUFFIX = '?lazy'
+const LAZY_JSON_PREFIX = '\0lazy-json:'
+
+/** Mirrors the production esbuild lazy-JSON loader so tests never parse eagerly. */
+function lazyJsonPlugin(): Plugin {
+	return {
+		name: 'lazy-json',
+		enforce: 'pre',
+		async resolveId(source, importer) {
+			if (!source.endsWith(`.json${LAZY_JSON_SUFFIX}`)) return null
+			const resolved = await this.resolve(
+				source.slice(0, -LAZY_JSON_SUFFIX.length),
+				importer,
+				{ skipSelf: true },
+			)
+			if (!resolved || resolved.external) return resolved
+			return `${LAZY_JSON_PREFIX}${resolved.id}.lazy`
+		},
+		load(id) {
+			if (!id.startsWith(LAZY_JSON_PREFIX) || !id.endsWith('.lazy')) return null
+			const filePath = id.slice(LAZY_JSON_PREFIX.length, -'.lazy'.length)
+			const text = readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '')
+			JSON.parse(text)
+			return `let value;\nexport default function load() {\n\tif (value === undefined) value = JSON.parse(${JSON.stringify(text)});\n\treturn value;\n}\n`
+		},
+	}
+}
 
 const UI_TEST_PATTERNS = [
 	'src/**/*.test.tsx',
@@ -21,7 +51,7 @@ const BUILD_TEST_PATTERNS = [
 const SIM_TEST_PATTERNS = ['test/sim/**/*.sim.test.ts']
 
 export default defineConfig({
-	plugins: [solid({ hot: false })],
+	plugins: [lazyJsonPlugin(), solid({ hot: false })],
 	resolve: {
 		alias: {
 			'~': new URL('./src', import.meta.url).pathname,
@@ -45,7 +75,7 @@ export default defineConfig({
 					name: 'unit',
 					environment: 'node',
 					isolate: false,
-					include: ['src/**/*.test.ts'],
+					include: ['src/**/*.test.ts', 'packages/lsm/src/**/*.test.ts'],
 					exclude: [...UI_TEST_PATTERNS, '**/node_modules/**'],
 				},
 			},
@@ -63,6 +93,10 @@ export default defineConfig({
 				test: {
 					name: 'sim',
 					environment: 'node',
+					env: {
+						NS_DAV_ENDPOINT: 'https://nutstore.sim.test/dav',
+						NS_NSDAV_ENDPOINT: 'https://nutstore.sim.test/nsdav',
+					},
 					include: SIM_TEST_PATTERNS,
 					testTimeout: 30_000,
 				},

@@ -1,9 +1,11 @@
 import { access, readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
+import { parse } from 'acorn'
 import { describe, expect, it } from 'vitest'
 
-const ROOT = resolve(new URL('../..', import.meta.url).pathname)
+const ROOT = resolve(fileURLToPath(new URL('../..', import.meta.url)))
 const BUNDLE_PATH = resolve(ROOT, 'main.js')
 
 async function fileExists(path: string): Promise<boolean> {
@@ -15,20 +17,25 @@ async function fileExists(path: string): Promise<boolean> {
 	}
 }
 
+async function readBundleIfPresent(): Promise<string | null> {
+	const exists = await fileExists(BUNDLE_PATH)
+	if (!exists) {
+		if (process.env.CI) {
+			throw new Error(
+				`Expected built production bundle at ${BUNDLE_PATH} in CI before running test:build`,
+			)
+		}
+		// Skip cleanly when main.js has not been built yet locally; CI builds before test:build.
+		return null
+	}
+	return readFile(BUNDLE_PATH, 'utf8')
+}
+
 describe('Production bundle WebView compatibility smoke test', () => {
 	it('evaluates main.js inside a restricted browser-like VM without Node built-ins', async () => {
-		const exists = await fileExists(BUNDLE_PATH)
-		if (!exists) {
-			if (process.env.CI) {
-				throw new Error(
-					`Expected built production bundle at ${BUNDLE_PATH} in CI before running test:build`,
-				)
-			}
-			// Skip cleanly when main.js has not been built yet locally; CI builds before test:build.
-			return
-		}
+		const source = await readBundleIfPresent()
+		if (source === null) return
 
-		const source = await readFile(BUNDLE_PATH, 'utf8')
 		expect(source.length).toBeGreaterThan(1024)
 
 		const requiredModules: string[] = []
@@ -189,5 +196,14 @@ describe('Production bundle WebView compatibility smoke test', () => {
 		for (const id of requiredModules) {
 			expect(ALLOWED_EXTERNALS.has(id)).toBe(true)
 		}
+	})
+
+	it('emits strictly ES2018-compatible syntax parsable by acorn', async () => {
+		const source = await readBundleIfPresent()
+		if (source === null) return
+
+		expect(() =>
+			parse(source, { ecmaVersion: 2018, sourceType: 'script' }),
+		).not.toThrow()
 	})
 })

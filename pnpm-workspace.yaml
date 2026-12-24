@@ -1,9 +1,9 @@
 pmOnFail: ignore
 overrides:
-  # GHSA-ghv9-86vm-4v8m is patched in cross-spawn >=7.1.0.
-  cross-spawn@>=7.0.0 <7.1.0: ^7.1.0
   # GHSA-xjj6-f33q-929c and related advisories are patched in undici >=7.30.1.
   undici@>=7.0.0 <7.30.1: ^7.30.1
+  # GHSA-2m3w-6mh6-8j3w is patched in papaparse >=5.7.1.
+  papaparse: ^5.7.1
   zod: ^4.6.7
 allowBuilds:
   '@mongodb-js/zstd': true
