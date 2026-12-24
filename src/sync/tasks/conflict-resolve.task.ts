@@ -1,47 +1,90 @@
-import { BufferLike } from 'webdav'
+import { hasKnownFileSize } from '~/model/stat.model'
+import type {
+	StatModel,
+	SyncRecordModel,
+	ConflictStrategyValue,
+} from '~/migrations/versioned-types'
 import i18n from '~/i18n'
-import { StatModel } from '~/model/stat.model'
-import { SyncRecordModel } from '~/model/sync-record.model'
-import { blobStore } from '~/storage/blob'
-import { isMergeablePath } from '~/sync/utils/is-mergeable-path'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
-import { downloadRemoteFile } from '~/utils/chunked-download'
+import { readRemoteBinary, downloadRemoteFile } from '~/utils/chunked-download'
+import { writeLocalBinary } from '~/utils/local-vault-io'
+import { getIOIdentity } from '~/modules/guard-io'
+import { SkipReason } from './skipped.task'
 import {
-	existsLocalPath,
-	readLocalBinary,
-	writeLocalText,
-} from '~/utils/local-vault-io'
-import { statVaultItem } from '~/utils/stat-vault-item'
+	statVaultItem,
+	statMatchingLocalFile,
+	readStableLocalBytes,
+} from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
+import { publishSafeConflictCopy } from '../core/conflict-copy'
+import { resolveAutoMerge } from '../core/merge-utils'
+import { allowsConflictCopy } from '../core/path-classifier'
 import {
-	IntelligentMergeParams,
-	IntelligentMergeResult,
-	resolveByDiff3Merge,
-	resolveByIntelligentMerge,
-} from '../core/merge-utils'
-import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
+	BaseTask,
+	BaseTaskOptions,
+	toTaskError,
+	type TaskResult,
+} from './task.interface'
 
-export enum ConflictStrategy {
-	NoConflictMerge = 'no-conflict-merge',
-	Diff3 = 'diff3',
-	LocalPriority = 'local-priority',
-	ServerPriority = 'server-priority',
+const strictUtf8Decoder = new TextDecoder('utf-8', { fatal: true })
+
+function decodeStrictUtf8(buffer: ArrayBuffer): string | null {
+	try {
+		return strictUtf8Decoder.decode(buffer)
+	} catch {
+		return null
+	}
 }
 
+export const ConflictStrategy = {
+	NSConflict: 'ns-conflict',
+	LocalPriority: 'local-priority',
+	ServerPriority: 'server-priority',
+} as const
+export type ConflictStrategy = ConflictStrategyValue
+
+type Preserve =
+	SkipReason.ConflictInSendOnlyMode | SkipReason.ConflictInReceiveOnlyMode
+export type ResolutionStrategy = ConflictStrategy | Preserve
+
+// Never persist transient failures as synchronized. Suppress only a known
+// semantic conflict while both versions, policy and binding are unchanged.
+const pending = new WeakMap<object, Map<string, string>>()
+
 export default class ConflictResolveTask extends BaseTask {
+	skipReason?: SkipReason
+	didWriteLocalFile = false
+	private _conflictCopyCount = 0
+	private readonly _additionalRecordPaths: string[] = []
+
 	constructor(
 		public readonly options: BaseTaskOptions & {
 			record?: SyncRecordModel
-			strategy: ConflictStrategy
+			strategy: ResolutionStrategy
 			remoteStat?: StatModel
 			localStat?: StatModel
 			mobileAppDownloadFileChunkSize?: string
+			allowsCopyPath?: (path: string) => boolean
 		},
 	) {
 		super(options)
 	}
 
-	async exec() {
+	get conflictCopyCount() {
+		return this._conflictCopyCount
+	}
+
+	override getAdditionalRecordPaths(): string[] {
+		return this._additionalRecordPaths
+	}
+
+	private failure(cause: unknown): TaskResult {
+		const error = toTaskError(cause, this)
+		this.logger.error(`[ConflictResolve] failed: ${this.localPath}`, error)
+		return { success: false, error }
+	}
+
+	async exec(): Promise<TaskResult> {
 		try {
 			this.logger.info(
 				`[ConflictResolve] ${this.localPath} strategy=${this.options.strategy}`,
@@ -50,192 +93,199 @@ export default class ConflictResolveTask extends BaseTask {
 			const local =
 				this.options.localStat ??
 				(await statVaultItem(this.vault, this.localPath))
-
 			if (!local) {
-				throw new Error('Local file not found: ' + this.localPath)
+				return this.failure(
+					i18n.t('sync.error.localPathNotFound', { path: this.localPath }),
+				)
+			}
+			if (local.isDir) {
+				return this.failure(
+					i18n.t('sync.error.localPathIsDirectory', {
+						path: this.localPath,
+					}),
+				)
 			}
 
 			const remote =
 				this.options.remoteStat ??
 				(await statWebDAVItem(this.webdav, this.remotePath))
-
 			if (remote.isDir) {
-				throw new Error('Remote path is a directory: ' + this.remotePath)
+				return this.failure(
+					i18n.t('sync.error.remotePathIsDirectory', {
+						path: this.remotePath,
+					}),
+				)
 			}
 
-			if (local.isDir) {
-				throw new Error('Local path is a directory: ' + this.localPath)
-			}
-
-			if (local.size === 0 && remote.size === 0) {
-				return { success: true } as const
-			}
-
-			switch (this.options.strategy) {
-				case ConflictStrategy.NoConflictMerge:
-					return await this.execMerge(
-						resolveByIntelligentMerge,
-						'NoConflictMerge',
-					)
-				case ConflictStrategy.Diff3:
-					return await this.execMerge(resolveByDiff3Merge, 'Diff3')
-				case ConflictStrategy.LocalPriority:
-					return await this.execLocalPriority()
-				case ConflictStrategy.ServerPriority:
-					return await this.execServerPriority(remote)
-			}
-		} catch (e) {
-			this.logger.error(`[ConflictResolve] failed: ${this.localPath}`, e)
-			return {
-				success: false,
-				error: toTaskError(e, this),
-			}
+			const strategy = this.options.strategy
+			const owner = getIOIdentity(this.vault.adapter)
+			let cache = pending.get(owner)
+			if (!cache) pending.set(owner, (cache = new Map()))
+			const key = this.syncRecord.storage.keyPrefix + '/' + this.localPath
+			const version = JSON.stringify([
+				strategy,
+				local.mtime,
+				local.size,
+				remote.etag,
+				this.options.record?.base?.key,
+			])
+			if (remote.etag && cache.get(key) === version) return this.defer(strategy)
+			cache.delete(key)
+			const compareFirst =
+				!this.options.record &&
+				hasKnownFileSize(remote) &&
+				local.size === remote.size
+			if (!compareFirst && strategy === ConflictStrategy.ServerPriority)
+				return await this.execServerPriority(remote)
+			const localBuffer = await readStableLocalBytes(this.vault, local)
+			if (!localBuffer) return this.failure(i18n.t('sync.error.fileChanged'))
+			if (!compareFirst && strategy === ConflictStrategy.LocalPriority)
+				return await this.upload(localBuffer, local)
+			const result = await this.resolve(local, remote, localBuffer)
+			if (this.skipReason && remote.etag) cache.set(key, version)
+			return result
+		} catch (error) {
+			return this.failure(error)
 		}
 	}
 
-	async execLocalPriority() {
-		try {
-			const exists = await existsLocalPath(this.vault, this.localPath)
-			if (!exists) {
-				return {
-					success: false,
-					error: toTaskError(
-						new Error('cannot find file in local fs: ' + this.localPath),
-						this,
-					),
-				}
-			}
-			const localContent = await readLocalBinary(this.vault, this.localPath)
-			await this.webdav.putFileContents(this.remotePath, localContent, {
-				overwrite: true,
-			})
-			return { success: true } as const
-		} catch (e) {
-			this.logger.error(
-				`[ConflictResolve/LocalPriority] failed: ${this.localPath}`,
-				e,
-			)
-			return { success: false, error: toTaskError(e, this) }
-		}
+	private defer(strategy: ResolutionStrategy): TaskResult {
+		this.skipReason =
+			strategy === SkipReason.ConflictInSendOnlyMode ||
+			strategy === SkipReason.ConflictInReceiveOnlyMode
+				? strategy
+				: SkipReason.ManualConflict
+		return { success: true, skipRecord: true }
 	}
 
-	async execServerPriority(remote: StatModel) {
-		try {
-			if (remote.isDir) {
-				throw new Error('Remote path is a directory: ' + this.remotePath)
-			}
-			await downloadRemoteFile({
-				vault: this.vault,
-				webdav: this.webdav,
-				remotePath: this.remotePath,
-				localPath: this.localPath,
-				remoteSize: remote.size,
-				mobileAppDownloadFileChunkSize:
-					this.options.mobileAppDownloadFileChunkSize,
-			})
-			return { success: true } as const
-		} catch (e) {
-			this.logger.error(
-				`[ConflictResolve/ServerPriority] failed: ${this.localPath}`,
-				e,
-			)
-			return { success: false, error: toTaskError(e, this) }
-		}
+	private async upload(
+		data: ArrayBuffer,
+		local: Extract<StatModel, { isDir: false }>,
+	): Promise<TaskResult> {
+		await this.capture(data, local)
+		const uploaded = await this.webdav.putFileContents(this.remotePath, data, {
+			overwrite: true,
+		})
+		return uploaded ? { success: true } : this.failure('Upload failed')
 	}
 
-	async execMerge(
-		resolver: (
-			params: IntelligentMergeParams,
-		) => IntelligentMergeResult | Promise<IntelligentMergeResult>,
-		strategyName: string,
+	private async execServerPriority(
+		remote: Extract<StatModel, { isDir: false }>,
 	) {
-		try {
-			const exists = await existsLocalPath(this.vault, this.localPath)
-			if (!exists) {
-				throw new Error('cannot find file in local fs: ' + this.localPath)
-			}
-			const localBuffer = await readLocalBinary(this.vault, this.localPath)
-			const remoteBuffer = (await this.webdav.getFileContents(this.remotePath, {
-				format: 'binary',
-				details: false,
-			})) as BufferLike
+		const bytes = await downloadRemoteFile({
+			vault: this.vault,
+			webdav: this.webdav,
+			remotePath: this.remotePath,
+			localPath: this.localPath,
+			remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
+			mobileAppDownloadFileChunkSize:
+				this.options.mobileAppDownloadFileChunkSize,
+		})
+		this.didWriteLocalFile = true
+		await this.capture(bytes, undefined, remote)
+		return { success: true } as const
+	}
 
-			if (arrayBufferEquals(localBuffer, remoteBuffer)) {
-				return { success: true } as const
-			}
-
-			const { record } = this.options
-			let baseBlob: Blob | null = null
-			const baseKey = record?.base?.key
-			if (baseKey) {
-				baseBlob = await blobStore.get(baseKey)
-			}
-
-			const localIsMergeable = isMergeablePath(this.localPath)
-			const remoteIsMergeable = isMergeablePath(this.remotePath)
-
-			if (!(localIsMergeable && remoteIsMergeable)) {
-				throw new Error(i18n.t('sync.error.mergeNotSupported'))
-			}
-
-			const localText = await new Blob([new Uint8Array(localBuffer)]).text()
-			const remoteText = await new Blob([new Uint8Array(remoteBuffer)]).text()
-			const baseText = (await baseBlob?.text()) ?? ''
-
-			const mergeResult = await resolver({
-				localContentText: localText,
-				remoteContentText: remoteText,
-				baseContentText: baseText,
-				filePath: this.localPath,
-				hasBase: baseBlob !== null,
-			})
-
-			this.logger.info(
-				`[ConflictResolve/${strategyName}] ${this.localPath}: merge ${mergeResult.success ? 'ok' : 'failed'}`,
-			)
-
-			if (!mergeResult.success) {
-				throw new Error(i18n.t('sync.error.failedToAutoMerge'))
-			}
-
-			if (mergeResult.isIdentical) {
-				// This case should be caught by the isEqual(localBuffer, remoteBuffer) check earlier,
-				// but resolveByIntelligentMerge also returns it.
-				return { success: true } as const
-			}
-
-			const mergedText = mergeResult.mergedText!
-
-			// If mergedText is the same as remoteText, we only need to update localText if it's different.
-			if (mergedText === remoteText) {
-				if (mergedText !== localText) {
-					await writeLocalText(this.vault, this.localPath, mergedText)
-				}
-				return { success: true } as const
-			}
-
-			// If mergedText is different from remoteText, then both remote and local need to be updated.
-			const putResult = await this.webdav.putFileContents(
-				this.remotePath,
-				mergedText,
-				{ overwrite: true },
-			)
-
-			if (!putResult) {
-				throw new Error(i18n.t('sync.error.failedToUploadMerged'))
-			}
-
-			if (localText !== mergedText) {
-				await writeLocalText(this.vault, this.localPath, mergedText)
-			}
-
-			return { success: true } as const
-		} catch (e) {
-			this.logger.error(
-				`[ConflictResolve/${strategyName}] failed: ${this.localPath}`,
-				e,
-			)
-			return { success: false, error: toTaskError(e, this) }
+	private async resolve(
+		local: Extract<StatModel, { isDir: false }>,
+		remote: Extract<StatModel, { isDir: false }>,
+		localBuffer: ArrayBuffer,
+	): Promise<TaskResult> {
+		const remoteBuffer =
+			hasKnownFileSize(remote) && remote.size === 0 && !localBuffer.byteLength
+				? localBuffer
+				: await readRemoteBinary(this.webdav, this.remotePath)
+		if (hasKnownFileSize(remote) && remoteBuffer.byteLength !== remote.size)
+			return this.failure(i18n.t('sync.error.fileChanged'))
+		if (arrayBufferEquals(localBuffer, remoteBuffer)) {
+			await this.capture(localBuffer, local, remote)
+			return { success: true }
 		}
+		const strategy = this.options.strategy
+		if (
+			strategy === SkipReason.ConflictInSendOnlyMode ||
+			strategy === SkipReason.ConflictInReceiveOnlyMode
+		)
+			return this.defer(strategy)
+		if (strategy === ConflictStrategy.LocalPriority)
+			return this.upload(localBuffer, local)
+		const write = async (
+			bytes: ArrayBuffer,
+			uploaded = false,
+		): Promise<TaskResult> => {
+			if (
+				!(await statMatchingLocalFile(
+					this.vault,
+					this.localPath,
+					localBuffer,
+					local.mtime,
+				))
+			)
+				return this.failure(i18n.t('sync.error.fileChanged'))
+			await writeLocalBinary(this.vault, this.localPath, bytes)
+			this.didWriteLocalFile = true
+			await this.capture(bytes, undefined, uploaded ? undefined : remote)
+			return { success: true }
+		}
+		if (strategy === ConflictStrategy.ServerPriority) return write(remoteBuffer)
+
+		const localText = decodeStrictUtf8(localBuffer)
+		const remoteText = decodeStrictUtf8(remoteBuffer)
+		const baseKey = this.options.record?.base?.key
+		const baseBlob =
+			baseKey && localText !== null && remoteText !== null
+				? await this.syncRecord.storage.getBase(baseKey)
+				: null
+		const baseText = baseBlob
+			? decodeStrictUtf8(await baseBlob.arrayBuffer())
+			: null
+		const mergeResult =
+			localText === null || remoteText === null
+				? undefined
+				: resolveAutoMerge({
+						localContentText: localText,
+						remoteContentText: remoteText,
+						baseContentText: baseText ?? '',
+						filePath: this.localPath,
+						configDir: this.vault.configDir,
+						hasBase: baseText !== null,
+					})
+
+		if (!mergeResult?.success || remoteText === null) {
+			if (!allowsConflictCopy(this.localPath, this.vault.configDir)) {
+				return this.defer(strategy)
+			}
+			const records = await publishSafeConflictCopy(
+				{ vault: this.vault, webdav: this.webdav },
+				{
+					localStat: local,
+					remoteStat: { ...remote, path: this.remotePath },
+					localBuffer,
+					remoteBuffer,
+				},
+				this.options.allowsCopyPath,
+			)
+			await this.capture(
+				remoteBuffer,
+				records.original.local,
+				records.original.remote,
+			)
+			await this.capture(localBuffer, records.copy.local, records.copy.remote)
+			this._conflictCopyCount += 1
+			this._additionalRecordPaths.push(records.copy.local.path)
+			return { success: true } as const
+		}
+
+		const mergedText = mergeResult.isIdentical
+			? remoteText
+			: mergeResult.mergedText
+
+		if (mergedText === remoteText) return write(remoteBuffer)
+		if (mergedText === localText) return this.upload(localBuffer, local)
+		const bytes = new TextEncoder().encode(mergedText).buffer
+		const uploaded = await this.webdav.putFileContents(this.remotePath, bytes, {
+			overwrite: true,
+		})
+		return uploaded ? write(bytes, true) : this.failure('Upload failed')
 	}
 }

@@ -11,7 +11,10 @@ import {
 import { normalizePath, TFile, TFolder, type App } from 'obsidian'
 import { posix as pathPosix } from 'path-browserify'
 import { decodeReversibleFileSnapshot } from '~/ai/chat/messages/reversible-content'
-import type { ReversibleFileSnapshot, ReversibleToolOp } from '~/ai/chat/types'
+import type {
+	ReversibleFileSnapshot,
+	ReversibleToolOp,
+} from '~/migrations/versioned-types'
 import { listAvailableAdapterEntries } from '~/ai/tools/available-adapter-entries'
 import type {
 	AIDualPathFileOperation,
@@ -28,6 +31,7 @@ import {
 } from '~/utils/local-vault-io'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import { statVaultItem } from '~/utils/stat-vault-item'
+import { toArrayBuffer } from '~/utils/uint8array-to-arraybuffer'
 import { AGENTS_VAULT_PATH } from './mount-points'
 import { normalizeVirtualPath } from './virtual-path'
 
@@ -132,13 +136,6 @@ export function encodeContent(
 	return new TextEncoder().encode(content)
 }
 
-export function toArrayBuffer(content: Uint8Array) {
-	return content.buffer.slice(
-		content.byteOffset,
-		content.byteOffset + content.byteLength,
-	) as ArrayBuffer
-}
-
 function getPathDepth(path: string) {
 	return path.split('/').filter(Boolean).length
 }
@@ -147,37 +144,23 @@ function joinVirtualPath(parent: string, name: string) {
 	return parent === '/' ? `/${name}` : `${parent}/${name}`
 }
 
-async function copyRecursive(
-	fs: IFileSystem,
-	src: string,
-	dest: string,
-	options?: CpOptions,
-) {
-	const sourceStat = await fs.stat(src)
-	if (sourceStat.isDirectory) {
-		if (!options?.recursive) {
-			throw new Error(`EISDIR: illegal operation on a directory, copy '${src}'`)
-		}
-		await fs.mkdir(dest, { recursive: true })
-		for (const entry of await fs.readdir(src)) {
-			await copyRecursive(
-				fs,
-				joinVirtualPath(src, entry),
-				joinVirtualPath(dest, entry),
-				options,
-			)
-		}
-		return
-	}
-
-	const content = await fs.readFileBuffer(src)
-	await fs.writeFile(dest, content)
-}
-
-interface VaultPathIndex {
+export interface VaultPathIndex {
 	getAllPaths(): string[]
 	recordPath(path: string): void
 	forgetPath(path: string): void
+}
+
+/**
+ * Shared empty index for direct-path callers (`apply_patch`, `bash`, etc.) that
+ * never read `getAllPaths()`. Avoids scanning the entire vault and `.agents/`
+ * tree or tracking path mutations in a Set that is never queried.
+ */
+export const NOOP_VAULT_PATH_INDEX: VaultPathIndex = {
+	getAllPaths() {
+		return ['/']
+	},
+	recordPath() {},
+	forgetPath() {},
 }
 
 class MutableVaultPathIndex implements VaultPathIndex {
@@ -199,8 +182,9 @@ class MutableVaultPathIndex implements VaultPathIndex {
 
 	forgetPath(inputPath: string) {
 		const normalized = normalizeVirtualPath(inputPath)
-		for (const path of [...this.paths]) {
-			if (path === normalized || path.startsWith(`${normalized}/`)) {
+		const prefix = `${normalized}/`
+		for (const path of this.paths) {
+			if (path === normalized || path.startsWith(prefix)) {
 				this.paths.delete(path)
 			}
 		}
@@ -210,6 +194,20 @@ class MutableVaultPathIndex implements VaultPathIndex {
 	getAllPaths() {
 		return [...this.paths].sort()
 	}
+}
+
+export function isNotFoundError(error: unknown): error is Error {
+	if (!(error instanceof Error)) return false
+	const code = (error as { code?: unknown }).code
+	return code === 'ENOENT' || error.message.includes('ENOENT')
+}
+
+function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
+	if (left.length !== right.length) return false
+	for (let index = 0; index < left.length; index += 1) {
+		if (left[index] !== right[index]) return false
+	}
+	return true
 }
 
 export class ReversibleOpRecorder {
@@ -222,6 +220,14 @@ export class ReversibleOpRecorder {
 		string,
 		ReversibleFileSnapshot | { kind: 'dir' } | undefined
 	>()
+	/**
+	 * Scoped to one tool invocation: compares freshly deflated snapshots without
+	 * reading Blobs back or running `inflateSync` in `getNetOperations()`.
+	 */
+	private readonly compressedBytesBySnapshot = new WeakMap<
+		ReversibleFileSnapshot,
+		Uint8Array
+	>()
 
 	get isCapturing() {
 		return this.captureDepth > 0
@@ -231,6 +237,21 @@ export class ReversibleOpRecorder {
 	}
 	endCapture() {
 		this.captureDepth--
+	}
+
+	hasInitial(path: string) {
+		return this.virtualInitial.has(path)
+	}
+
+	getInitial(path: string) {
+		return this.virtualInitial.get(path)
+	}
+
+	registerCompressedBytes(
+		snapshot: ReversibleFileSnapshot,
+		compressedBytes: Uint8Array,
+	) {
+		this.compressedBytesBySnapshot.set(snapshot, compressedBytes)
 	}
 
 	recordVirtualTransition(
@@ -246,16 +267,16 @@ export class ReversibleOpRecorder {
 		left: Extract<ReversibleToolOp, { operation: 'update' }>['before'],
 		right: Extract<ReversibleToolOp, { operation: 'update' }>['before'],
 	) {
+		const leftCompressed = this.compressedBytesBySnapshot.get(left)
+		const rightCompressed = this.compressedBytesBySnapshot.get(right)
+		if (leftCompressed && rightCompressed) {
+			return bytesEqual(leftCompressed, rightCompressed)
+		}
 		const [leftBuffer, rightBuffer] = await Promise.all([
 			decodeReversibleFileSnapshot(left),
 			decodeReversibleFileSnapshot(right),
 		])
-		const leftBytes = new Uint8Array(leftBuffer)
-		const rightBytes = new Uint8Array(rightBuffer)
-		return (
-			leftBytes.length === rightBytes.length &&
-			leftBytes.every((byte, index) => byte === rightBytes[index])
-		)
+		return bytesEqual(new Uint8Array(leftBuffer), new Uint8Array(rightBuffer))
 	}
 
 	async getNetOperations(): Promise<ReversibleToolOp[]> {
@@ -300,7 +321,6 @@ export class ReversibleOpRecorder {
 }
 
 export class ObsidianVaultFs implements IFileSystem {
-	private _batchDepth = 0
 	private readonly pathIndex: VaultPathIndex
 
 	constructor(
@@ -319,21 +339,12 @@ export class ObsidianVaultFs implements IFileSystem {
 		return this.app.vault
 	}
 
-	private async withBatch<T>(fn: () => Promise<T>): Promise<T> {
-		this._batchDepth++
-		try {
-			return await fn()
-		} finally {
-			this._batchDepth--
-		}
-	}
-
 	private async checkPermission(
 		request:
 			| { kind: AISinglePathFileOperation; path: string }
 			| { kind: AIDualPathFileOperation; src: string; dest: string },
 	): Promise<void> {
-		if (this._batchDepth > 0 || !this.permissionGuard) return
+		if (!this.permissionGuard) return
 		if (
 			'src' in request
 				? this.isAutoApprovedPermission(request.src) &&
@@ -478,9 +489,7 @@ export class ObsidianVaultFs implements IFileSystem {
 		path: string,
 		options?: ReadFileOptions | BufferEncoding,
 	): Promise<string> {
-		return this.withBatch(() =>
-			this.readFileBuffer(path).then((buf) => decodeContent(buf, options)),
-		)
+		return decodeContent(await this.readFileBuffer(path), options)
 	}
 
 	async readFileBuffer(path: string): Promise<Uint8Array> {
@@ -501,6 +510,27 @@ export class ObsidianVaultFs implements IFileSystem {
 		)
 	}
 
+	private async writeFileInternal(
+		normalized: string,
+		content: FileContent,
+		options?: WriteFileOptions | BufferEncoding,
+	): Promise<void> {
+		this.assertWritable(normalized)
+		const vaultPath = this.toVaultPath(normalized)
+		const existingVaultFile =
+			!isAdapterPath(this.vault, vaultPath) &&
+			this.vault.getAbstractFileByPath(vaultPath) instanceof TFile
+		if (!existingVaultFile) {
+			await this.mkdirInternal(pathPosix.dirname(normalized), {
+				recursive: true,
+			})
+		}
+		const encoded = encodeContent(content, options)
+		await writeLocalBinary(this.vault, vaultPath, toArrayBuffer(encoded))
+		this.recordPath(normalized)
+		this.notifyWrite(normalized)
+	}
+
 	async writeFile(
 		path: string,
 		content: FileContent,
@@ -509,19 +539,7 @@ export class ObsidianVaultFs implements IFileSystem {
 		const normalized = normalizeVirtualPath(path)
 		this.assertWritable(normalized)
 		await this.checkPermission({ kind: 'write', path: normalized })
-		await this.withBatch(async () => {
-			await this.mkdir(pathPosix.dirname(normalized), {
-				recursive: true,
-			})
-			const encoded = encodeContent(content, options)
-			await writeLocalBinary(
-				this.vault,
-				this.toVaultPath(normalized),
-				toArrayBuffer(encoded),
-			)
-			this.recordPath(normalized)
-			this.notifyWrite(normalized)
-		})
+		await this.writeFileInternal(normalized, content, options)
 	}
 
 	async appendFile(
@@ -532,16 +550,14 @@ export class ObsidianVaultFs implements IFileSystem {
 		const normalized = normalizeVirtualPath(path)
 		this.assertWritable(normalized)
 		await this.checkPermission({ kind: 'write', path: normalized })
-		await this.withBatch(async () => {
-			const encoded = encodeContent(content, options)
-			const existing = (await this.exists(normalized))
-				? await this.readInternal(normalized)
-				: (new Uint8Array(0) as Uint8Array)
-			const merged = new Uint8Array(existing.length + encoded.length)
-			merged.set(existing)
-			merged.set(encoded, existing.length)
-			await this.writeFile(normalized, merged)
-		})
+		const encoded = encodeContent(content, options)
+		const existing = (await this.exists(normalized))
+			? await this.readInternal(normalized)
+			: (new Uint8Array(0) as Uint8Array)
+		const merged = new Uint8Array(existing.length + encoded.length)
+		merged.set(existing)
+		merged.set(encoded, existing.length)
+		await this.writeFileInternal(normalized, merged)
 	}
 
 	async exists(path: string): Promise<boolean> {
@@ -596,13 +612,14 @@ export class ObsidianVaultFs implements IFileSystem {
 		}
 	}
 
-	async mkdir(path: string, options?: MkdirOptions): Promise<void> {
-		const normalized = normalizeVirtualPath(path)
+	private async mkdirInternal(
+		normalized: string,
+		options?: MkdirOptions,
+	): Promise<void> {
 		if (normalized === '/') {
 			return
 		}
 		if (!this.isCreatable(normalized)) this.assertWritable(normalized)
-		await this.checkPermission({ kind: 'mkdir', path: normalized })
 		if (!options?.recursive) {
 			const parent = pathPosix.dirname(normalized)
 			if (!(await this.exists(parent))) {
@@ -614,6 +631,16 @@ export class ObsidianVaultFs implements IFileSystem {
 		await mkdirsVault(this.vault, this.toVaultPath(normalized))
 		this.recordPath(normalized)
 		this.notifyWrite(normalized)
+	}
+
+	async mkdir(path: string, options?: MkdirOptions): Promise<void> {
+		const normalized = normalizeVirtualPath(path)
+		if (normalized === '/') {
+			return
+		}
+		if (!this.isCreatable(normalized)) this.assertWritable(normalized)
+		await this.checkPermission({ kind: 'mkdir', path: normalized })
+		await this.mkdirInternal(normalized, options)
 	}
 
 	async readdir(path: string): Promise<string[]> {
@@ -646,7 +673,31 @@ export class ObsidianVaultFs implements IFileSystem {
 				isDirectory: true,
 				isSymbolicLink: false,
 			})),
-		].sort((left, right) => left.name.localeCompare(right.name))
+		].sort((left, right) =>
+			left.name < right.name ? -1 : left.name > right.name ? 1 : 0,
+		)
+	}
+
+	private async rmInternal(
+		normalized: string,
+		rawPath: string,
+		options?: RmOptions,
+	): Promise<void> {
+		if (normalized === '/') {
+			throw new Error(`EPERM: operation not permitted, remove '${rawPath}'`)
+		}
+		this.assertWritable(normalized)
+		if (!(await this.exists(normalized))) {
+			if (options?.force) {
+				return
+			}
+			throw new Error(`ENOENT: no such file or directory, remove '${rawPath}'`)
+		}
+
+		const vaultPath = this.toVaultPath(normalized)
+		await removeLocalPath(this.app, vaultPath, options?.recursive ?? false)
+		this.forgetPath(normalized)
+		this.notifyWrite(normalized)
 	}
 
 	async rm(path: string, options?: RmOptions): Promise<void> {
@@ -656,18 +707,36 @@ export class ObsidianVaultFs implements IFileSystem {
 		}
 		this.assertWritable(normalized)
 		await this.checkPermission({ kind: 'delete', path: normalized })
+		await this.rmInternal(normalized, path, options)
+	}
 
-		if (!(await this.exists(normalized))) {
-			if (options?.force) {
-				return
+	private async copyRecursiveInternal(
+		src: string,
+		dest: string,
+		options?: CpOptions,
+	): Promise<void> {
+		const normalizedSrc = normalizeVirtualPath(src)
+		const normalizedDest = normalizeVirtualPath(dest)
+		const sourceStat = await this.stat(normalizedSrc)
+		if (sourceStat.isDirectory) {
+			if (!options?.recursive) {
+				throw new Error(
+					`EISDIR: illegal operation on a directory, copy '${src}'`,
+				)
 			}
-			throw new Error(`ENOENT: no such file or directory, remove '${path}'`)
+			await this.mkdirInternal(normalizedDest, { recursive: true })
+			for (const entry of await this.readdir(normalizedSrc)) {
+				await this.copyRecursiveInternal(
+					joinVirtualPath(normalizedSrc, entry),
+					joinVirtualPath(normalizedDest, entry),
+					options,
+				)
+			}
+			return
 		}
 
-		const vaultPath = this.toVaultPath(normalized)
-		await removeLocalPath(this.app, vaultPath, options?.recursive ?? false)
-		this.forgetPath(normalized)
-		this.notifyWrite(normalized)
+		const content = await this.readFileBuffer(normalizedSrc)
+		await this.writeFileInternal(normalizedDest, content)
 	}
 
 	async cp(src: string, dest: string, options?: CpOptions): Promise<void> {
@@ -680,68 +749,67 @@ export class ObsidianVaultFs implements IFileSystem {
 			src: normalizedSrc,
 			dest: normalizedDest,
 		})
-		await this.withBatch(() =>
-			copyRecursive(this, normalizedSrc, normalizedDest, options),
-		)
+		await this.copyRecursiveInternal(normalizedSrc, normalizedDest, options)
 		this.notifyWrite(normalizedDest)
 	}
 
 	async mv(src: string, dest: string): Promise<void> {
 		const normalizedSrc = normalizeVirtualPath(src)
 		const normalizedDest = normalizeVirtualPath(dest)
+		if (normalizedSrc === '/') {
+			throw new Error(`EPERM: operation not permitted, move '${src}'`)
+		}
 		this.assertWritable(normalizedSrc, normalizedDest)
 		await this.checkPermission({
 			kind: 'move',
 			src: normalizedSrc,
 			dest: normalizedDest,
 		})
-		await this.withBatch(async () => {
-			if (!(await this.exists(normalizedSrc))) {
+		if (!(await this.exists(normalizedSrc))) {
+			throw new Error(
+				`ENOENT: no such file or directory, move '${normalizedSrc}'`,
+			)
+		}
+		await this.mkdirInternal(pathPosix.dirname(normalizedDest), {
+			recursive: true,
+		})
+		const sourceIsAdapterPath = isAdapterPath(
+			this.vault,
+			this.toVaultPath(normalizedSrc),
+		)
+		const destinationIsAdapterPath = isAdapterPath(
+			this.vault,
+			this.toVaultPath(normalizedDest),
+		)
+		if (sourceIsAdapterPath !== destinationIsAdapterPath) {
+			await this.copyRecursiveInternal(normalizedSrc, normalizedDest, {
+				recursive: true,
+			})
+			await this.rmInternal(normalizedSrc, src, { recursive: true })
+		} else if (sourceIsAdapterPath) {
+			await this.vault.adapter.rename(
+				this.toVaultPath(normalizedSrc),
+				this.toVaultPath(normalizedDest),
+			)
+			emitLocalPathChanged(this.toVaultPath(normalizedSrc))
+			emitLocalPathChanged(this.toVaultPath(normalizedDest))
+		} else {
+			const target = this.vault.getAbstractFileByPath(
+				this.toVaultPath(normalizedSrc),
+			)
+			if (!target) {
 				throw new Error(
 					`ENOENT: no such file or directory, move '${normalizedSrc}'`,
 				)
 			}
-			await this.mkdir(pathPosix.dirname(normalizedDest), {
-				recursive: true,
-			})
-			const sourceIsAdapterPath = isAdapterPath(
-				this.vault,
-				this.toVaultPath(normalizedSrc),
-			)
-			const destinationIsAdapterPath = isAdapterPath(
-				this.vault,
-				this.toVaultPath(normalizedDest),
-			)
-			if (sourceIsAdapterPath !== destinationIsAdapterPath) {
-				await copyRecursive(this, normalizedSrc, normalizedDest, {
-					recursive: true,
-				})
-				await this.rm(normalizedSrc, { recursive: true })
-			} else if (sourceIsAdapterPath) {
-				await this.vault.adapter.rename(
-					this.toVaultPath(normalizedSrc),
-					this.toVaultPath(normalizedDest),
-				)
-				emitLocalPathChanged(this.toVaultPath(normalizedSrc))
-				emitLocalPathChanged(this.toVaultPath(normalizedDest))
-			} else {
-				const target = this.vault.getAbstractFileByPath(
-					this.toVaultPath(normalizedSrc),
-				)
-				if (!target) {
-					throw new Error(
-						`ENOENT: no such file or directory, move '${normalizedSrc}'`,
-					)
-				}
-				await this.vault.rename(target, this.toVaultPath(normalizedDest))
-				emitLocalPathChanged(this.toVaultPath(normalizedSrc))
-				emitLocalPathChanged(this.toVaultPath(normalizedDest))
-			}
-			this.forgetPath(normalizedSrc)
-			this.recordPath(normalizedDest)
-			this.notifyWrite(normalizedSrc)
-			this.notifyWrite(normalizedDest)
-		})
+			await this.vault.rename(target, this.toVaultPath(normalizedDest))
+			emitLocalPathChanged(this.toVaultPath(normalizedSrc))
+			emitLocalPathChanged(this.toVaultPath(normalizedDest))
+		}
+		this.forgetPath(normalizedSrc)
+		this.recordPath(normalizedDest)
+		this.notifyWrite(normalizedSrc)
+		this.notifyWrite(normalizedDest)
 	}
 
 	resolvePath(base: string, path: string): string {
@@ -783,16 +851,14 @@ export class ObsidianVaultFs implements IFileSystem {
 	}
 
 	async utimes(path: string, _atime: Date, _mtime: Date): Promise<void> {
-		this.assertWritable(path)
-		await this.withBatch(async () => {
-			const stat = await this.stat(path)
-			if (stat.isDirectory) {
-				return
-			}
-			const content = await this.readInternal(path)
-			await this.writeFile(path, content)
-		})
+		const normalized = normalizeVirtualPath(path)
+		this.assertWritable(normalized)
+		await this.checkPermission({ kind: 'write', path: normalized })
+		const stat = await this.stat(normalized)
+		if (stat.isDirectory) {
+			return
+		}
+		const content = await this.readInternal(normalized)
+		await this.writeFileInternal(normalized, content)
 	}
 }
-
-export { VAULT_MOUNT_POINT } from './mount-points'

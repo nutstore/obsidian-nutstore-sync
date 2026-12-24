@@ -14,8 +14,8 @@ vi.mock('~/ai/tools/bash/tmp-fs', () => ({
 	writeBashTmpText: writes.text,
 }))
 
-vi.mock('id-agent', () => ({
-	idAgent: () => 'mcp-neutral-result',
+vi.mock('~/utils/create-id', () => ({
+	default: () => 'mcp-neutral-result',
 }))
 
 describe('formatMcpToolResult', () => {
@@ -78,10 +78,6 @@ describe('formatMcpToolResult', () => {
 
 		expect(output).toContain(
 			`${BASH_TMP_MOUNT_POINT}/session-neutral/mcp/mcp-neutral-result/result.md`,
-		)
-		expect(writes.exists).toHaveBeenCalledWith(
-			expect.anything(),
-			`${BASH_TMP_MOUNT_POINT}/session-neutral/mcp/mcp-neutral-result`,
 		)
 		expect(writes.text).toHaveBeenCalledOnce()
 		expect(writes.binary).not.toHaveBeenCalled()

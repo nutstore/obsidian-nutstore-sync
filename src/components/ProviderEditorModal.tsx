@@ -8,7 +8,7 @@ import {
 	providerFromEditorDraft,
 	providerToEditorDraft,
 } from '~/ai/catalog/provider-editor'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import {
 	applyObsidianModalMountTarget,
 	type ChatModalMountTarget,

@@ -10,41 +10,9 @@ import { sha256 } from 'ohash'
  */
 export const DEFAULT_MEMORY_NOTE_PATH = '.agents/nutstore-sync/MEMORY.md'
 
-export interface MemorySettings {
-	/** Gives the agent the memory note in context and the memory tool. */
-	enabled: boolean
-	/** Vault-relative path of the memory note; see normalizeMemoryNotePath. */
-	path: string
-}
-
 /** Bounds file growth and the annotated view disclosed to the agent. */
 export const MEMORY_NOTE_CHARACTER_LIMIT = 8000
 export const MEMORY_ENTRY_CHARACTER_LIMIT = 300
-
-export interface MemoryEntry {
-	/** Content reference, never stored in the file or dependent on line position. */
-	id: string
-	/** Exact line text, without its line ending; whitespace is significant. */
-	text: string
-}
-
-export interface MemoryEdit {
-	/** New single-line text, appended verbatim without Markdown decoration. */
-	remember: readonly string[]
-	/** Content IDs; forgetting one removes all lines with that exact text. */
-	forget: readonly string[]
-}
-
-export interface MemoryEditResult {
-	content: string
-	remembered: string[]
-	/** Exact text of the removed lines, for human-readable feedback and undo UI. */
-	forgotten: string[]
-	/** Requested lines already present verbatim after forgetting. */
-	unchanged: string[]
-	entryCount: number
-	characterCount: number
-}
 
 export class MemoryEditError extends Error {
 	override name = 'MemoryEditError'
@@ -80,14 +48,6 @@ export function listMemoryEntries(content: string): MemoryEntry[] {
 		const entry = entryOf(line)
 		return entry ? [entry] : []
 	})
-}
-
-export interface MemoryDisclosure {
-	path: string
-	/** One [id] text record per nonblank physical line; IDs are not file content. */
-	content: string
-	/** Some whole lines were omitted to bound context, including ID overhead. */
-	truncated?: true
 }
 
 /** Preserve exact line text and never disclose a fragment as a complete memory. */
@@ -238,4 +198,29 @@ export function normalizeMemoryNotePath(input: string) {
 		) &&
 		segments.at(-1)!.length > '.md'.length
 	return valid ? path : undefined
+}
+
+export type MemoryEntry = {
+	id: string
+	text: string
+}
+
+export interface MemoryEdit {
+	remember: readonly string[]
+	forget: readonly string[]
+}
+
+export interface MemoryEditResult {
+	content: string
+	remembered: string[]
+	forgotten: string[]
+	unchanged: string[]
+	entryCount: number
+	characterCount: number
+}
+
+export interface MemoryDisclosure {
+	path: string
+	content: string
+	truncated?: true
 }

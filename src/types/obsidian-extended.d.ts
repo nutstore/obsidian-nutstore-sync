@@ -72,9 +72,9 @@ declare module 'obsidian' {
 	interface MenuItem {
 		/**
 		 * Creates a submenu for this menu item.
-		 * Internal Obsidian API, available at runtime but missing from older typings.
+		 * Internal Obsidian API. Check for availability before calling it.
 		 */
-		setSubmenu(): this
+		setSubmenu?(): Menu
 
 		/**
 		 * Submenu instance created by setSubmenu().

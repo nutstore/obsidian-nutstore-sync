@@ -16,23 +16,31 @@ export default class PluginRuntimeInfoSettings extends BaseSettings {
 
 	async display() {
 		this.containerEl.empty()
-		const card = this.containerEl.createDiv({ cls: 'nutstore-plugin-info' })
-		const header = card.createDiv({ cls: 'nutstore-plugin-info__header' })
-		const icon = header.createDiv({ cls: 'nutstore-plugin-info__icon' })
+		const card = this.containerEl.createDiv({
+			cls: ':uno: nutstore-plugin-info mb-6 p-5 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-l)] bg-[var(--background-secondary)]',
+		})
+		const header = card.createDiv({
+			cls: ':uno: flex items-center gap-3',
+		})
+		const icon = header.createDiv({
+			cls: ':uno: flex items-center justify-center shrink-0 w-11 h-11 rounded-[var(--radius-l)] text-[var(--text-accent)] bg-[var(--background-primary)]',
+		})
 		icon.setAttribute('aria-hidden', 'true')
 		setIcon(icon, CHATBOX_AI_ICON_ID)
-		const identity = header.createDiv({ cls: 'nutstore-plugin-info__identity' })
+		const identity = header.createDiv({
+			cls: ':uno: min-w-0 break-words',
+		})
 		identity.createDiv({
-			cls: 'nutstore-plugin-info__name',
+			cls: ':uno: text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-semibold',
 			text: this.plugin.manifest.name,
 		})
 		identity.createDiv({
-			cls: 'nutstore-plugin-info__version',
+			cls: ':uno: mt-1 text-[var(--text-muted)] text-size-[var(--font-ui-small)] tabular-nums',
 			text: `v${PLUGIN_VERSION}`,
 		})
 
 		const details = card.createEl('dl', {
-			cls: 'nutstore-plugin-info__details',
+			cls: ':uno: grid gap-2.5 mt-4 mb-0 pt-4 border-t border-t-solid border-[var(--background-modifier-border)]',
 		})
 		const { runtime, userAgent } = getWebviewRuntimeInfo()
 		const fields = [
@@ -48,15 +56,29 @@ export default class PluginRuntimeInfoSettings extends BaseSettings {
 			],
 		]
 		for (const [label, value] of fields) {
-			const field = details.createDiv({ cls: 'nutstore-plugin-info__field' })
-			field.createEl('dt', { text: label })
-			field.createEl('dd', { text: value })
+			const field = details.createDiv({
+				cls: ':uno: grid grid-cols-[minmax(90px,0.3fr)_minmax(0,1fr)] items-baseline gap-4 min-w-0 break-words leading-[1.5] text-size-[var(--font-ui-small)]',
+			})
+			field.createEl('dt', {
+				cls: ':uno: text-[var(--text-muted)]',
+				text: label,
+			})
+			field.createEl('dd', {
+				cls: ':uno: m-0 text-[var(--text-normal)]',
+				text: value,
+			})
 		}
 		const userAgentDetails = card.createEl('details', {
-			cls: 'nutstore-plugin-info__ua',
+			cls: ':uno: mt-4 pt-3 border-t border-t-solid border-[var(--background-modifier-border)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)]',
 		})
-		userAgentDetails.createEl('summary', { text: 'User agent' })
-		userAgentDetails.createEl('p', { text: userAgent })
+		userAgentDetails.createEl('summary', {
+			cls: ':uno: cursor-pointer hover:text-[var(--text-normal)]',
+			text: 'User agent',
+		})
+		userAgentDetails.createEl('p', {
+			cls: ':uno: mt-2.5 mb-0 px-3 py-2.5 rounded-[var(--radius-m)] bg-[var(--background-primary)] font-mono leading-[1.6] break-words select-text',
+			text: userAgent,
+		})
 	}
 
 	private get platformName() {

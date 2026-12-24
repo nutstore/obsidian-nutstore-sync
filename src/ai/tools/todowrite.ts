@@ -1,8 +1,9 @@
 import { tool } from 'ai'
 import * as z from 'zod/mini'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
+import type { ChatTodoItem } from '~/migrations/versioned-types'
 import { findLatestTodos } from '~/ai/chat/domain'
-import { chatTodoItemSchema, type ChatTodoItem } from '~/ai/chat/types'
+import { chatTodoItemSchema } from '~/migrations/versioned-types/chat-session'
 import { recordMetadataDep, sessionDep } from './tool-context'
 
 export const todoWriteInputSchema = z.object({
@@ -34,14 +35,9 @@ export async function executeTodoWrite(
 
 export const todoWriteTool = tool({
 	description: [
-		'Create, update, query, and maintain a structured todo list for the current coding session.',
-		'Use it proactively when work has more than three steps, needs planning, or the user explicitly asks for task tracking.',
-		'Call without todos to query the current list.',
-		'Call with the complete current todos array to save the list.',
-		'Each todo contains only content, status, and priority.',
-		'Status values are pending, in_progress, completed, or cancelled.',
-		'Priority values are high, medium, or low.',
-		'Keep exactly one active todo in in_progress when possible, update progress in real time, and do not batch-complete multiple todos at the end.',
+		'Query (omit todos) or replace (pass full todos array) the session todo list.',
+		'Use for tasks with >3 steps, planning, or explicit user tracking; skip single-step tasks or simple lookups.',
+		'Keep at most one item in_progress, mark items completed immediately, and do not batch-complete at the end.',
 	].join(' '),
 	inputSchema: todoWriteInputSchema,
 	contextSchema: z.object({

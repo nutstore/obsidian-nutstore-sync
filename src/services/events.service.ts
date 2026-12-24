@@ -10,8 +10,9 @@ import {
 	onSyncProgress,
 } from '~/events'
 import i18n from '~/i18n'
+import { is503Error } from '~/utils/is-503-error'
 import { LocalScanError } from '~/utils/local-scan-error'
-import { describeSyncError } from '~/utils/describe-sync-error'
+import { describeSyncRunError } from '~/utils/describe-sync-error'
 import { getSyncPreparationText } from '~/utils/sync-preparation-text'
 import { BaseService } from './service.interface'
 import NutstorePlugin from '..'
@@ -27,7 +28,6 @@ export default class EventsService extends BaseService {
 		this.onunload()
 		this.subscriptions = [
 			onPreparingSync().subscribe(({ showNotice }) => {
-				this.plugin.toggleSyncUI(true)
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.preparing'),
 					showNotice,
@@ -56,29 +56,29 @@ export default class EventsService extends BaseService {
 			}),
 
 			onSyncCancelled().subscribe(() => {
-				this.plugin.toggleSyncUI(false)
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.cancelled'),
 				})
 			}),
 
 			// How the outcome is presented belongs to the progress service.
-			onEndSync().subscribe(({ failedCount, scanIssues = [] }) => {
-				this.plugin.toggleSyncUI(false)
-				this.plugin.sync.status.setLastSyncTime(
-					Date.now(),
-					failedCount + scanIssues.length,
-				)
-			}),
+			onEndSync().subscribe(
+				({ failedCount, pendingCount = 0, scanIssues = [] }) => {
+					const args = [Date.now(), failedCount + scanIssues.length] as const
+					if (pendingCount > 0)
+						this.plugin.sync.status.setLastSyncTime(...args, pendingCount)
+					else this.plugin.sync.status.setLastSyncTime(...args)
+				},
+			),
 
-			onSyncError().subscribe((error) => {
-				this.plugin.toggleSyncUI(false)
+			onSyncError().subscribe(({ error }) => {
 				this.plugin.sync.status.updateSyncStatus({
 					text: i18n.t('sync.failedStatus'),
-					isError: true,
 					showNotice: false,
 				})
-				if (error instanceof LocalScanError) {
+				if (is503Error(error)) {
+					new Notice(describeSyncRunError(error))
+				} else if (error instanceof LocalScanError) {
 					const hasAutomaticRetry =
 						this.plugin.settings.autoSyncIntervalSeconds > 0
 					new Notice(
@@ -92,7 +92,7 @@ export default class EventsService extends BaseService {
 				} else {
 					new Notice(
 						i18n.t('sync.failedWithError', {
-							error: describeSyncError(error),
+							error: describeSyncRunError(error),
 						}),
 					)
 				}

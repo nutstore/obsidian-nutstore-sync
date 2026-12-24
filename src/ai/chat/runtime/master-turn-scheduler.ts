@@ -29,6 +29,7 @@ export type MasterTurn =
 export interface ActiveMasterTurn {
 	/** Inputs admitted as one batch. The first entry owns the active turn. */
 	inputs: MasterTurn[]
+	phase: 'thinking' | 'waiting_for_tools' | 'compressing'
 	abortController: AbortController
 }
 
@@ -110,6 +111,7 @@ export function claimNextTurn(runtime: SessionRuntimeState) {
 		}
 		const active: ActiveMasterTurn = {
 			inputs,
+			phase: 'thinking',
 			abortController: new AbortController(),
 		}
 		runtime.scheduler.active = active

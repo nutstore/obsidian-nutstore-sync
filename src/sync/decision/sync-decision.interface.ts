@@ -1,42 +1,51 @@
 import { FsWalkResult } from '~/fs/fs.interface'
-import { StatModel } from '~/model/stat.model'
-import { SyncMode } from '~/settings'
+import type { StatModel, SyncRecordModel } from '~/migrations/versioned-types'
 import type { SyncLogger } from '~/sync/log'
-import { ConflictStrategy } from '../tasks/conflict-resolve.task'
+import {
+	ConflictStrategy,
+	type ResolutionStrategy,
+} from '../tasks/conflict-resolve.task'
 import { SkippedTaskReasonOptions } from '../tasks/skipped.task'
+import type { MoveRemoteTaskOptions } from '../tasks/move-remote.task'
 import { BaseTask } from '../tasks/task.interface'
 
 export interface SyncDecisionSettings {
 	skipLargeFiles: { maxSize: string }
 	mobileAppDownloadFileChunkSize: string
 	conflictStrategy: ConflictStrategy
-	syncMode: SyncMode
 	configDir: string
 }
 
-export interface SyncRecordItem {
-	remote: StatModel
-	local: StatModel
-	base?: { key: string }
-}
+export type SyncRecordItem = SyncRecordModel
 
 export interface TaskOptions {
 	remotePath: string
 	localPath: string
 	remoteBaseDir: string
 	recursive?: boolean
+	isDir?: boolean
 }
+
+export type MoveRemoteTaskOptionsInput = TaskOptions &
+	Pick<
+		MoveRemoteTaskOptions,
+		| 'fromLocalPath'
+		| 'fromRemotePath'
+		| 'expectedLocalStat'
+		| 'expectedRemoteEtag'
+	>
 
 export interface ConflictTaskOptions extends TaskOptions {
 	record?: SyncRecordItem
-	strategy: ConflictStrategy
+	strategy: ResolutionStrategy
 	localStat: StatModel
 	remoteStat: StatModel
 	mobileAppDownloadFileChunkSize?: string
+	allowsCopyPath?: (path: string) => boolean
 }
 
 export interface PullTaskOptions extends TaskOptions {
-	remoteSize: number
+	remoteSize?: number
 	mobileAppDownloadFileChunkSize?: string
 }
 
@@ -45,6 +54,7 @@ export type SkippedTaskOptions = TaskOptions & SkippedTaskReasonOptions
 export interface TaskFactory {
 	createPullTask(options: PullTaskOptions): BaseTask
 	createPushTask(options: TaskOptions): BaseTask
+	createMoveRemoteTask(options: MoveRemoteTaskOptionsInput): BaseTask
 	createConflictResolveTask(options: ConflictTaskOptions): BaseTask
 	createNoopTask(options: TaskOptions): BaseTask
 	createRemoveLocalTask(options: TaskOptions): BaseTask
@@ -68,5 +78,9 @@ export interface SyncDecisionInput {
 		filePath: string,
 		baseContent: ArrayBuffer,
 	) => Promise<boolean>
+	getLocalContentHash: (
+		filePath: string,
+		size: number,
+	) => Promise<string | null>
 	taskFactory: TaskFactory
 }

@@ -84,12 +84,13 @@ export default defineConfig([
 	{
 		ignores: [
 			'node_modules/**',
-			'dist/**',
+			'**/dist/**',
 			'main.js',
 			'styles.css',
 			'coverage/**',
 			'.cache/**',
-			// Device-local plugin settings are generated runtime data, not source files.
+			// Device-local settings and sync snapshots are generated at runtime.
+			'.local/**',
 			'data.local.json',
 		],
 	},
@@ -179,6 +180,39 @@ export default defineConfig([
 						"ImportDeclaration[source.value=/^zod(\\/(?:v4|mini|v4-mini))?$/] > ImportSpecifier[imported.name='z']",
 					message:
 						"Use `import * as z from 'zod/mini'` (or the matching zod entry) so esbuild can tree-shake zod locales.",
+				},
+			],
+		},
+	},
+
+	// Runtime code consumes the canonical current schema through the package
+	// entrypoint. Historical version modules are migration-only dependencies.
+	{
+		files: ['src/**/*.{ts,tsx}'],
+		ignores: [
+			'src/migrations/**/*',
+			'src/services/migration.service.ts',
+			...testFiles,
+		],
+		rules: {
+			'@typescript-eslint/no-restricted-imports': [
+				'error',
+				{
+					patterns: [
+						{
+							group: ['**/migrations/lsm/**'],
+							message:
+								'Only MigrationService may invoke persistence migrations.',
+						},
+						{
+							group: [
+								'**/versioned-types/*/v[0-9]*',
+								'**/versioned-types/chat-session/fragments',
+							],
+							message:
+								'Business code must import types from `~/migrations/versioned-types`; historical versions belong to migration code.',
+						},
+					],
 				},
 			],
 		},

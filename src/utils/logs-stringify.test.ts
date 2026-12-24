@@ -169,7 +169,7 @@ describe('logsStringify', () => {
 			expect(logsStringify(undefined)).toBe(undefined)
 		})
 
-		it('returns string input as-is (legacy fallback)', () => {
+		it('returns string input as-is (v162 fallback)', () => {
 			expect(logsStringify('raw string')).toBe('raw string')
 		})
 
@@ -223,9 +223,9 @@ describe('logsStringify', () => {
 			expect(result).toContain('3')
 		})
 
-		it('handles non-structured object input (legacy path) without throwing', () => {
-			const legacy = ['2026-06-16 14:30:01', 'warn', ['some message']]
-			expect(() => logsStringify(legacy)).not.toThrow()
+		it('handles non-structured object input (v162 path) without throwing', () => {
+			const v162 = ['2026-06-16 14:30:01', 'warn', ['some message']]
+			expect(() => logsStringify(v162)).not.toThrow()
 		})
 
 		it('does not throw when log entry getters are hostile', () => {

@@ -1,5 +1,6 @@
 import { For, Show } from 'solid-js'
-import type { ChatDisplayToolCallBlock, ChatTodoStatus } from '~/ai/chat/types'
+import type { ChatDisplayToolCallBlock } from '~/ai/chat/types'
+import type { ChatTodoStatus } from '~/migrations/versioned-types'
 import { t } from '../../i18n'
 import { timingDuration, toolStatusVisual } from '../tool-call-status'
 

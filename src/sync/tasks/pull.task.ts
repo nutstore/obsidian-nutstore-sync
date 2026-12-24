@@ -1,10 +1,15 @@
 import { downloadRemoteFile } from '~/utils/chunked-download'
+import {
+	readStableLocalBytes,
+	statMatchingLocalFile,
+	statVaultItem,
+} from '~/utils/stat-vault-item'
 import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 
 export default class PullTask extends BaseTask {
 	constructor(
 		readonly options: BaseTaskOptions & {
-			remoteSize: number
+			remoteSize?: number
 			mobileAppDownloadFileChunkSize?: string
 		},
 	) {
@@ -17,10 +22,17 @@ export default class PullTask extends BaseTask {
 
 	async exec() {
 		try {
+			const before = await statVaultItem(this.vault, this.localPath, {
+				adapterOnly: true,
+			})
+			const beforeBytes =
+				before && !before.isDir
+					? await readStableLocalBytes(this.vault, before)
+					: undefined
 			this.logger.info(
-				`[PullTask] ${this.remotePath} → ${this.localPath} (${this.remoteSize} bytes)`,
+				`[PullTask] ${this.remotePath} → ${this.localPath} (${this.remoteSize ?? 'unknown'} bytes)`,
 			)
-			await downloadRemoteFile({
+			const bytes = await downloadRemoteFile({
 				vault: this.vault,
 				webdav: this.webdav,
 				remotePath: this.remotePath,
@@ -28,7 +40,23 @@ export default class PullTask extends BaseTask {
 				remoteSize: this.remoteSize,
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,
+				beforeWrite: async () => {
+					if (!before)
+						return !(await statVaultItem(this.vault, this.localPath, {
+							adapterOnly: true,
+						}))
+					return (
+						!!beforeBytes &&
+						!!(await statMatchingLocalFile(
+							this.vault,
+							this.localPath,
+							beforeBytes,
+							before.mtime,
+						))
+					)
+				},
 			})
+			await this.capture(bytes)
 			return { success: true } as const
 		} catch (e) {
 			this.logger.error(`[PullTask] failed: ${this.localPath}`, e)

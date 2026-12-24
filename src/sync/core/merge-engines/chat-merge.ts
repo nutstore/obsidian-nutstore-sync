@@ -1,28 +1,29 @@
 import { isEqual } from 'es-toolkit/compat'
-import type { ChatSession, LegacyChatSession } from '~/ai/chat/domain'
 import type {
 	ChatMetaFile,
 	ChatMetaSessionInfo,
 	ChatSessionFilePayload,
-} from '~/ai/chat/session/session-files'
-import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
-import type {
 	AgentExecution,
-	AppUIMessage,
-	ChatAgentState,
 	ChatAgentStatus,
 	ToolTiming,
-} from '~/ai/chat/types'
-import { normalizeVaultPath } from '~/utils/normalize-vault-path'
+	PersistedAgent,
+	PersistedChatSession,
+} from '~/migrations/versioned-types'
+import { isSessionFilePayload } from '~/migrations/versioned-types/chat-session'
+import {
+	getUnsupportedChatMetaSchemaVersion,
+	getUnsupportedChatSessionSchemaVersion,
+} from '~/ai/chat/session/session-schema'
+import { isChatMetaPath, isChatSessionPath } from '../path-classifier'
 import type {
 	IntelligentMergeParams,
 	IntelligentMergeResult,
 	MergeEngine,
 } from './types'
 
-const CHAT_ROOT_DIR = '.agents/nutstore-sync'
-const CHAT_SESSIONS_PREFIX = `${CHAT_ROOT_DIR}/sessions/`
-const CHAT_META_PATH = `${CHAT_ROOT_DIR}/chat-meta.json`
+export { isChatMetaPath, isChatSessionPath }
+
+type PersistedMessage = PersistedAgent['timeline'][number]
 
 const MISSING = Symbol('missing-value')
 type Missing = typeof MISSING
@@ -32,23 +33,6 @@ const TERMINAL_AGENT_STATUSES = new Set<ChatAgentStatus>([
 	'failed',
 	'cancelled',
 ])
-
-export function isChatSessionPath(filePath: string): boolean {
-	const normalized = normalizeVaultPath(filePath.trim()).toLowerCase()
-	if (!normalized.startsWith(CHAT_SESSIONS_PREFIX)) {
-		return false
-	}
-	const fileName = normalized.slice(CHAT_SESSIONS_PREFIX.length)
-	return (
-		fileName.length > '.json'.length &&
-		!fileName.includes('/') &&
-		fileName.endsWith('.json')
-	)
-}
-
-export function isChatMetaPath(filePath: string): boolean {
-	return normalizeVaultPath(filePath.trim()).toLowerCase() === CHAT_META_PATH
-}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
 	return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -404,13 +388,13 @@ function mergeKeyedSequence<T>(options: {
 	return result
 }
 
-function getMessageId(message: AppUIMessage): string | undefined {
+function getMessageId(message: PersistedMessage): string | undefined {
 	return isPlainObject(message) && typeof message.id === 'string'
 		? message.id
 		: undefined
 }
 
-function getMessageTimestamp(message: AppUIMessage): number | undefined {
+function getMessageTimestamp(message: PersistedMessage): number | undefined {
 	const createdAt = message?.metadata?.createdAt
 	return typeof createdAt === 'number' && Number.isFinite(createdAt)
 		? createdAt
@@ -418,14 +402,14 @@ function getMessageTimestamp(message: AppUIMessage): number | undefined {
 }
 
 function mergeMessage(
-	base: AppUIMessage | undefined,
-	local: AppUIMessage,
-	remote: AppUIMessage,
+	base: PersistedMessage | undefined,
+	local: PersistedMessage,
+	remote: PersistedMessage,
 	preferRemote: boolean,
-): AppUIMessage {
+): PersistedMessage {
 	const merged = mergeGenericValue(base ?? MISSING, local, remote, preferRemote)
 	return isPlainObject(merged)
-		? (merged as unknown as AppUIMessage)
+		? (merged as unknown as PersistedMessage)
 		: preferRemote
 			? remote
 			: local
@@ -510,7 +494,7 @@ function mergeToolTimings(
 }
 
 function collectMessageIds(
-	agent: ChatAgentState | undefined,
+	agent: PersistedAgent | undefined,
 	into: Set<string>,
 ) {
 	if (!agent) return
@@ -529,12 +513,12 @@ function collectMessageIds(
 }
 
 function mergeAgentState(
-	base: ChatAgentState | undefined,
-	local: ChatAgentState,
-	remote: ChatAgentState,
+	base: PersistedAgent | undefined,
+	local: PersistedAgent,
+	remote: PersistedAgent,
 	hasBase: boolean,
 	preferRemote: boolean,
-): ChatAgentState {
+): PersistedAgent {
 	if (isEqual(local, remote)) {
 		return local
 	}
@@ -609,7 +593,7 @@ function mergeAgentState(
 		...Object.keys(localOps),
 		...Object.keys(remoteOps),
 	])
-	const mergedOperations = Object.create(null) as ChatAgentState['operations']
+	const mergedOperations = Object.create(null) as PersistedAgent['operations']
 	for (const messageId of opKeys) {
 		// Remove operations whose message was explicitly deleted/recalled in the merge.
 		if (
@@ -648,7 +632,7 @@ function mergeAgentState(
 		...Object.keys(localSubagents),
 		...Object.keys(remoteSubagents),
 	])
-	const mergedSubagents = Object.create(null) as Record<string, ChatAgentState>
+	const mergedSubagents = Object.create(null) as Record<string, PersistedAgent>
 	for (const childId of subagentKeys) {
 		const bChild = hasBase ? getOwn(baseSubagents, childId) : MISSING
 		const lChild = getOwn(localSubagents, childId)
@@ -671,7 +655,7 @@ function mergeAgentState(
 				setSafeProperty(
 					mergedSubagents,
 					childId,
-					val as unknown as ChatAgentState,
+					val as unknown as PersistedAgent,
 				)
 			}
 		}
@@ -815,16 +799,7 @@ function mergeAgentState(
 	}
 	mergedAgent.subagents = mergedSubagents
 
-	return mergedAgent as unknown as ChatAgentState
-}
-
-function isV2Session(value: unknown): value is ChatSession {
-	return (
-		isPlainObject(value) &&
-		value.schemaVersion === 2 &&
-		isPlainObject(value.subagents) &&
-		isPlainObject(value.subagents.master)
-	)
+	return mergedAgent as unknown as PersistedAgent
 }
 
 function getFiniteTimestamp(value: unknown): number {
@@ -832,115 +807,111 @@ function getFiniteTimestamp(value: unknown): number {
 }
 
 function mergeSessionObjects(
-	base: PersistedChatSession | ChatSession | LegacyChatSession | undefined,
-	local: PersistedChatSession | ChatSession | LegacyChatSession,
-	remote: PersistedChatSession | ChatSession | LegacyChatSession,
+	base: PersistedChatSession | undefined,
+	local: PersistedChatSession,
+	remote: PersistedChatSession,
 	hasBase: boolean,
 	preferRemote: boolean,
-): PersistedChatSession | ChatSession | LegacyChatSession {
-	if (isV2Session(local) && isV2Session(remote)) {
-		const baseV2 = hasBase && isV2Session(base) ? base : undefined
-		const hasV2Base = hasBase && baseV2 !== undefined
+): PersistedChatSession {
+	const baseCurrent = hasBase ? base : undefined
+	const merged = Object.create(null) as PersistedChatSession
+	const handledKeys = new Set([
+		'createdAt',
+		'updatedAt',
+		'disabledMcpServers',
+		'subagents',
+	])
 
-		const merged = Object.create(null) as Record<string, unknown>
-		const handledKeys = new Set([
-			'createdAt',
-			'updatedAt',
-			'disabledMcpServers',
-			'subagents',
-		])
+	const baseObj = baseCurrent
+		? (baseCurrent as unknown as Record<string, unknown>)
+		: {}
+	const localObj = local as unknown as Record<string, unknown>
+	const remoteObj = remote as unknown as Record<string, unknown>
+	const allKeys = new Set([
+		...Object.keys(baseObj),
+		...Object.keys(localObj),
+		...Object.keys(remoteObj),
+	])
 
-		const baseObj = baseV2 ? (baseV2 as unknown as Record<string, unknown>) : {}
-		const localObj = local as unknown as Record<string, unknown>
-		const remoteObj = remote as unknown as Record<string, unknown>
-		const allKeys = new Set([
-			...Object.keys(baseObj),
-			...Object.keys(localObj),
-			...Object.keys(remoteObj),
-		])
-
-		for (const key of allKeys) {
-			if (handledKeys.has(key)) continue
-			const val = mergeGenericValue(
-				hasV2Base ? getOwn(baseObj, key) : MISSING,
-				getOwn(localObj, key),
-				getOwn(remoteObj, key),
-				preferRemote,
-			)
-			if (val !== MISSING) {
-				setSafeProperty(merged, key, val)
-			}
-		}
-
-		merged.createdAt = Math.min(
-			getFiniteTimestamp(local.createdAt) || Number.MAX_SAFE_INTEGER,
-			getFiniteTimestamp(remote.createdAt) || Number.MAX_SAFE_INTEGER,
+	for (const key of allKeys) {
+		if (handledKeys.has(key)) continue
+		const val = mergeGenericValue(
+			baseCurrent ? getOwn(baseObj, key) : MISSING,
+			getOwn(localObj, key),
+			getOwn(remoteObj, key),
+			preferRemote,
 		)
-		if (merged.createdAt === Number.MAX_SAFE_INTEGER) {
-			merged.createdAt = 0
+		if (val !== MISSING) {
+			setSafeProperty(merged as unknown as Record<string, unknown>, key, val)
 		}
-
-		merged.updatedAt = Math.max(
-			hasV2Base ? getFiniteTimestamp(baseV2?.updatedAt) : 0,
-			getFiniteTimestamp(local.updatedAt),
-			getFiniteTimestamp(remote.updatedAt),
-		)
-
-		const disabledMcpServers = mergeStringSetArray(
-			baseV2?.disabledMcpServers,
-			local.disabledMcpServers,
-			remote.disabledMcpServers,
-			hasV2Base,
-		)
-		if (disabledMcpServers !== undefined) {
-			merged.disabledMcpServers = disabledMcpServers
-		}
-
-		merged.subagents = {
-			master: mergeAgentState(
-				baseV2?.subagents.master,
-				local.subagents.master,
-				remote.subagents.master,
-				hasV2Base,
-				preferRemote,
-			),
-		}
-
-		return merged as unknown as ChatSession
 	}
 
-	// Mixed V2/Legacy: prefer the already-migrated V2 snapshot when available.
-	if (isV2Session(local) && !isV2Session(remote)) {
-		return local
-	}
-	if (isV2Session(remote) && !isV2Session(local)) {
-		return remote
+	merged.createdAt = Math.min(
+		getFiniteTimestamp(local.createdAt) || Number.MAX_SAFE_INTEGER,
+		getFiniteTimestamp(remote.createdAt) || Number.MAX_SAFE_INTEGER,
+	)
+	if (merged.createdAt === Number.MAX_SAFE_INTEGER) {
+		merged.createdAt = 0
 	}
 
-	const mergedLegacy = mergeGenericValue(
-		hasBase && base ? base : MISSING,
-		local,
-		remote,
-		preferRemote,
-	) as Record<string, unknown>
-	mergedLegacy.updatedAt = Math.max(
-		hasBase && base ? getFiniteTimestamp(base.updatedAt) : 0,
+	merged.updatedAt = Math.max(
+		baseCurrent ? getFiniteTimestamp(baseCurrent.updatedAt) : 0,
 		getFiniteTimestamp(local.updatedAt),
 		getFiniteTimestamp(remote.updatedAt),
 	)
-	return mergedLegacy as unknown as LegacyChatSession
+
+	const disabledMcpServers = mergeStringSetArray(
+		baseCurrent?.disabledMcpServers,
+		local.disabledMcpServers,
+		remote.disabledMcpServers,
+		baseCurrent !== undefined,
+	)
+	if (disabledMcpServers !== undefined) {
+		merged.disabledMcpServers = disabledMcpServers
+	}
+
+	merged.subagents = {
+		master: mergeAgentState(
+			baseCurrent?.subagents.master,
+			local.subagents.master,
+			remote.subagents.master,
+			baseCurrent !== undefined,
+			preferRemote,
+		),
+	}
+
+	return merged
 }
 
-function parseSessionPayload(text: string): ChatSessionFilePayload | undefined {
-	if (!text.trim()) return undefined
+type ParsedSessionResult =
+	| {
+			kind: 'ok'
+			payload: ChatSessionFilePayload
+	  }
+	| { kind: 'unsupported-version'; version: number }
+	| { kind: 'unsupported-schema' }
+	| { kind: 'invalid' }
+
+function parseSessionPayload(text: string): ParsedSessionResult {
+	if (!text.trim()) return { kind: 'invalid' }
 	try {
 		const parsed = JSON.parse(text) as unknown
-		if (!isPlainObject(parsed) || !isPlainObject(parsed.session)) {
-			return undefined
+		const futureVersion = getUnsupportedChatSessionSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			return { kind: 'unsupported-version', version: futureVersion }
 		}
-		return parsed as unknown as ChatSessionFilePayload
+		if (!isPlainObject(parsed) || !isPlainObject(parsed.session)) {
+			return { kind: 'invalid' }
+		}
+		if (!isSessionFilePayload(parsed)) {
+			return { kind: 'unsupported-schema' }
+		}
+		return {
+			kind: 'ok',
+			payload: parsed,
+		}
 	} catch {
-		return undefined
+		return { kind: 'invalid' }
 	}
 }
 
@@ -950,12 +921,47 @@ function mergeChatSession({
 	baseContentText,
 	hasBase = true,
 }: IntelligentMergeParams): IntelligentMergeResult {
-	const localPayload = parseSessionPayload(localContentText)
-	const remotePayload = parseSessionPayload(remoteContentText)
+	const localResult = parseSessionPayload(localContentText)
+	const remoteResult = parseSessionPayload(remoteContentText)
+
+	if (localResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported local chat session schemaVersion: ${localResult.version}`,
+		}
+	}
+	if (remoteResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported remote chat session schemaVersion: ${remoteResult.version}`,
+		}
+	}
+	if (localResult.kind === 'unsupported-schema') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: 'Local chat session is not in the current schema',
+		}
+	}
+	if (remoteResult.kind === 'unsupported-schema') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: 'Remote chat session is not in the current schema',
+		}
+	}
+
+	const localPayload =
+		localResult.kind === 'ok' ? localResult.payload : undefined
+	const remotePayload =
+		remoteResult.kind === 'ok' ? remoteResult.payload : undefined
 
 	if (!localPayload && !remotePayload) {
 		return {
 			success: false,
+			conflictReason: 'invalid-syntax',
 			error: 'Invalid chat session JSON on both local and remote',
 		}
 	}
@@ -966,10 +972,11 @@ function mergeChatSession({
 		return { success: true, mergedText: localContentText }
 	}
 
-	const basePayload =
+	const baseResult =
 		hasBase && baseContentText
 			? parseSessionPayload(baseContentText)
-			: undefined
+			: ({ kind: 'invalid' } as const)
+	const basePayload = baseResult.kind === 'ok' ? baseResult.payload : undefined
 	const effectiveHasBase = hasBase && basePayload !== undefined
 
 	const localUpdatedAt = getFiniteTimestamp(localPayload.session.updatedAt)
@@ -1023,13 +1030,24 @@ function isValidChatMeta(value: unknown): value is ChatMetaFile {
 	)
 }
 
-function parseChatMeta(text: string): ChatMetaFile | undefined {
-	if (!text.trim()) return undefined
+type ParsedChatMetaResult =
+	| { kind: 'ok'; meta: ChatMetaFile }
+	| { kind: 'unsupported-version'; version: number }
+	| { kind: 'invalid' }
+
+function parseChatMeta(text: string): ParsedChatMetaResult {
+	if (!text.trim()) return { kind: 'invalid' }
 	try {
 		const parsed = JSON.parse(text) as unknown
-		return isValidChatMeta(parsed) ? parsed : undefined
+		const futureVersion = getUnsupportedChatMetaSchemaVersion(parsed)
+		if (futureVersion !== undefined) {
+			return { kind: 'unsupported-version', version: futureVersion }
+		}
+		return isValidChatMeta(parsed)
+			? { kind: 'ok', meta: parsed }
+			: { kind: 'invalid' }
 	} catch {
-		return undefined
+		return { kind: 'invalid' }
 	}
 }
 
@@ -1094,12 +1112,31 @@ function mergeChatMeta({
 	baseContentText,
 	hasBase = true,
 }: IntelligentMergeParams): IntelligentMergeResult {
-	const localMeta = parseChatMeta(localContentText)
-	const remoteMeta = parseChatMeta(remoteContentText)
+	const localResult = parseChatMeta(localContentText)
+	const remoteResult = parseChatMeta(remoteContentText)
+
+	if (localResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported local chat meta schemaVersion: ${localResult.version}`,
+		}
+	}
+	if (remoteResult.kind === 'unsupported-version') {
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: `Unsupported remote chat meta schemaVersion: ${remoteResult.version}`,
+		}
+	}
+
+	const localMeta = localResult.kind === 'ok' ? localResult.meta : undefined
+	const remoteMeta = remoteResult.kind === 'ok' ? remoteResult.meta : undefined
 
 	if (!localMeta && !remoteMeta) {
 		return {
 			success: false,
+			conflictReason: 'invalid-syntax',
 			error: 'Invalid chat meta JSON on both local and remote',
 		}
 	}
@@ -1110,8 +1147,11 @@ function mergeChatMeta({
 		return { success: true, mergedText: localContentText }
 	}
 
-	const baseMeta =
-		hasBase && baseContentText ? parseChatMeta(baseContentText) : undefined
+	const baseResult =
+		hasBase && baseContentText
+			? parseChatMeta(baseContentText)
+			: ({ kind: 'invalid' } as const)
+	const baseMeta = baseResult.kind === 'ok' ? baseResult.meta : undefined
 	const effectiveHasBase = hasBase && baseMeta !== undefined
 
 	const preferRemote =

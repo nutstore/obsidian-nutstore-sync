@@ -18,7 +18,7 @@ import {
 	createProviderFromPreset,
 	listPresetProviders,
 } from '~/ai/catalog/config'
-import type { AIModelConfig } from '~/ai/core/types'
+import type { AIModelConfig } from '~/migrations/versioned-types'
 import { getProviderDefaultBaseURL } from '~/ai/providers/defaults'
 import { PROVIDER_API_FORMAT_OPTIONS } from '~/components/provider-api-formats'
 import { isFuzzySubsequenceMatch } from '~/utils/fuzzy-match'
@@ -78,7 +78,7 @@ function NutstoreAiLogo() {
 	return (
 		<span
 			ref={logoEl}
-			class="ns-provider-stepper__nutstore-logo"
+			class=":uno: ns-provider-stepper__nutstore-logo flex items-center justify-center"
 			aria-hidden="true"
 		/>
 	)
@@ -491,13 +491,19 @@ export function ProviderSetup(props: ProviderSetupProps) {
 			aria-describedby={continuedProviderName() ? descriptionId : undefined}
 		>
 			<div class="ns-provider-stepper__shell">
-				<header class="ns-provider-stepper__heading">
-					<h1 id={titleId} class="ns-provider-stepper__title">
+				<header class=":uno: ns-provider-stepper__heading flex flex-col gap-1.5 mb-[1.15rem]">
+					<h1
+						id={titleId}
+						class=":uno: ns-provider-stepper__title max-w-[42rem] m-0 text-[var(--text-normal)] text-[24px] font-semibold tracking-[-0.025em] leading-[1.4] break-words"
+					>
 						{title()}
 					</h1>
 					<Show when={continuedProviderName()}>
 						{(providerName) => (
-							<p id={descriptionId} class="ns-provider-stepper__description">
+							<p
+								id={descriptionId}
+								class=":uno: ns-provider-stepper__description max-w-[43rem] m-0 text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.65] break-words"
+							>
 								{t('chatbox.setup.continueEyebrow', {
 									provider: providerName(),
 								})}
@@ -507,7 +513,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 				</header>
 
 				<ol
-					class="ns-provider-stepper__progress"
+					class=":uno: ns-provider-stepper__progress flex items-center gap-3 m-0 mb-4 p-0 list-none"
 					aria-label={t('chatbox.setup.progressLabel')}
 				>
 					<For each={stepItems()}>
@@ -519,15 +525,15 @@ export function ProviderSetup(props: ProviderSetupProps) {
 							}
 							return (
 								<li
-									class={`ns-provider-stepper__progress-item is-${state()}`}
+									class={`:uno: ns-provider-stepper__progress-item is-${state()} relative flex flex-[0_1_auto] items-center gap-1.75 min-w-0 py-2 text-[var(--text-faint)] text-[11px] font-semibold leading-[1.3]`}
 									aria-current={state() === 'current' ? 'step' : undefined}
 								>
-									<span class="ns-provider-stepper__progress-index">
+									<span class=":uno: ns-provider-stepper__progress-index z-1 inline-flex shrink-0 items-center justify-center w-[22px] h-[22px] border border-solid border-[var(--background-modifier-border)] rounded-full bg-[var(--background-primary)] text-[11px] font-bold">
 										<Show when={state() === 'complete'} fallback={index() + 1}>
 											<span class=":uno: i-lucide-check size-3.5" />
 										</Show>
 									</span>
-									<span class="ns-provider-stepper__progress-label">
+									<span class=":uno: ns-provider-stepper__progress-label z-1 pr-1 whitespace-normal">
 										{step}
 									</span>
 								</li>
@@ -538,7 +544,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 
 				<div class="ns-provider-stepper__panel">
 					<Show when={route() === 'choice'}>
-						<div class="ns-provider-stepper__choices">
+						<div class=":uno: ns-provider-stepper__choices grid grid-cols-1 gap-3">
 							<button
 								type="button"
 								class="ns-provider-stepper__choice"
@@ -548,11 +554,11 @@ export function ProviderSetup(props: ProviderSetupProps) {
 								<span class="ns-provider-stepper__choice-icon">
 									<NutstoreAiLogo />
 								</span>
-								<span class="ns-provider-stepper__choice-copy">
-									<span class="ns-provider-stepper__choice-title">
+								<span class=":uno: flex flex-1 flex-col gap-1.5 min-w-0">
+									<span class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.choice.nutstoreTitle')}
 									</span>
-									<span class="ns-provider-stepper__choice-description">
+									<span class=":uno: text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.55] break-words">
 										{t('chatbox.setup.choice.nutstoreDescription')}
 									</span>
 								</span>
@@ -566,21 +572,21 @@ export function ProviderSetup(props: ProviderSetupProps) {
 								<span class="ns-provider-stepper__choice-icon">
 									<span class=":uno: i-lucide-sliders-horizontal size-5" />
 								</span>
-								<span class="ns-provider-stepper__choice-copy">
-									<span class="ns-provider-stepper__choice-title">
+								<span class=":uno: flex flex-1 flex-col gap-1.5 min-w-0">
+									<span class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.choice.customTitle')}
 									</span>
-									<span class="ns-provider-stepper__choice-description">
+									<span class=":uno: text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.55] break-words">
 										{t('chatbox.setup.choice.customDescription')}
 									</span>
 								</span>
-								<span class=":uno: i-lucide-arrow-right size-4 ns-provider-stepper__choice-arrow" />
+								<span class=":uno: i-lucide-arrow-right size-4 shrink-0 mt-2 text-[var(--text-faint)]" />
 							</button>
 						</div>
 					</Show>
 
 					<Show when={route() === 'nutstore'}>
-						<div class="ns-provider-stepper__nutstore">
+						<div class=":uno: flex flex-col items-center gap-4 text-center">
 							<div class="ns-provider-stepper__hero-icon">
 								<NutstoreAiLogo />
 							</div>
@@ -588,7 +594,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 								when={props.onboarding?.nutstore.status === 'authorizing'}
 								fallback={
 									<>
-										<div class="ns-provider-stepper__body-copy">
+										<div class=":uno: ns-provider-stepper__copy flex flex-col items-center gap-3 max-w-[34rem]">
 											<p>{t('chatbox.setup.nutstore.idleDescription')}</p>
 											<ul class="ns-provider-stepper__benefits">
 												<li>{t('chatbox.setup.nutstore.benefitAccount')}</li>
@@ -596,7 +602,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 												<li>{t('chatbox.setup.nutstore.benefitBilling')}</li>
 											</ul>
 										</div>
-										<div class="ns-provider-stepper__actions">
+										<div class=":uno: ns-provider-stepper__actions flex items-center justify-end gap-2 w-full mt-0.5">
 											<button
 												type="button"
 												class="ns-provider-stepper__button is-secondary"
@@ -620,16 +626,23 @@ export function ProviderSetup(props: ProviderSetupProps) {
 									</>
 								}
 							>
-								<div class="ns-provider-stepper__authorization">
-									<div class="ns-provider-stepper__authorization-title">
+								<div class=":uno: ns-provider-stepper__copy flex flex-col items-center gap-3 max-w-[34rem]">
+									<div class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-bold">
 										{t('chatbox.setup.nutstore.waitingTitle')}
 									</div>
 									<p>{t('chatbox.setup.nutstore.waitingDescription')}</p>
-									<div class="ns-provider-stepper__code" aria-live="polite">
-										<span>{t('chatbox.setup.nutstore.codeLabel')}</span>
-										<strong>{props.onboarding?.nutstore.userCode}</strong>
+									<div
+										class=":uno: ns-provider-stepper__code flex flex-col gap-1 min-w-[min(100%,16rem)] px-4 py-3 rounded-[var(--radius-l)]"
+										aria-live="polite"
+									>
+										<span class=":uno: text-[var(--text-muted)] text-[11px] font-semibold">
+											{t('chatbox.setup.nutstore.codeLabel')}
+										</span>
+										<strong class=":uno: text-[var(--text-normal)] font-mono text-[clamp(1.05rem,3vw,1.35rem)] tracking-[0.16em] leading-[1.3] break-words">
+											{props.onboarding?.nutstore.userCode}
+										</strong>
 									</div>
-									<div class="ns-provider-stepper__actions">
+									<div class=":uno: ns-provider-stepper__actions flex items-center justify-end gap-2 w-full mt-0.5">
 										<button
 											type="button"
 											class="ns-provider-stepper__button is-secondary"
@@ -654,10 +667,10 @@ export function ProviderSetup(props: ProviderSetupProps) {
 					</Show>
 
 					<Show when={route() === 'custom' && customStep() === 'provider'}>
-						<div class="ns-provider-stepper__provider-picker">
-							<label class="ns-provider-stepper__provider-search">
+						<div class=":uno: ns-provider-stepper__provider-picker flex flex-col gap-2.5">
+							<label class=":uno: ns-provider-stepper__provider-search relative block text-[var(--text-faint)]">
 								<span
-									class=":uno: i-lucide-search size-4 ns-provider-stepper__provider-search-icon"
+									class=":uno: i-lucide-search size-3.5 absolute top-1/2 left-3 z-1 -translate-y-1/2 text-[var(--text-faint)] pointer-events-none"
 									aria-hidden="true"
 								/>
 								<input
@@ -673,7 +686,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 								/>
 							</label>
 
-							<div class="ns-provider-stepper__provider-options">
+							<div class=":uno: ns-provider-stepper__provider-options grid grid-cols-2 gap-2 overflow-y-auto overscroll-contain pr-1">
 								<button
 									type="button"
 									class="ns-provider-stepper__provider-option"
@@ -686,9 +699,13 @@ export function ProviderSetup(props: ProviderSetupProps) {
 									>
 										<span class=":uno: i-lucide-sliders-horizontal size-4" />
 									</span>
-									<span class="ns-provider-stepper__provider-copy">
-										<strong>{t('chatbox.setup.custom.manualTitle')}</strong>
-										<span>{t('chatbox.setup.custom.manualDescription')}</span>
+									<span class=":uno: flex flex-1 flex-col gap-0.5 min-w-0">
+										<strong class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-smaller)] font-semibold leading-[1.35] break-words">
+											{t('chatbox.setup.custom.manualTitle')}
+										</strong>
+										<span class=":uno: text-[var(--text-faint)] text-[11px] leading-[1.4] break-words">
+											{t('chatbox.setup.custom.manualDescription')}
+										</span>
 									</span>
 									<span class=":uno: i-lucide-arrow-right size-4" />
 								</button>
@@ -706,9 +723,11 @@ export function ProviderSetup(props: ProviderSetupProps) {
 											>
 												{providerInitial(preset.name)}
 											</span>
-											<span class="ns-provider-stepper__provider-copy">
-												<strong>{preset.name}</strong>
-												<span>
+											<span class=":uno: flex flex-1 flex-col gap-0.5 min-w-0">
+												<strong class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-smaller)] font-semibold leading-[1.35] break-words">
+													{preset.name}
+												</strong>
+												<span class=":uno: text-[var(--text-faint)] text-[11px] leading-[1.4] break-words">
 													{t('chatbox.setup.custom.presetModelCount', {
 														count: Object.keys(preset.models).length,
 													})}
@@ -719,13 +738,13 @@ export function ProviderSetup(props: ProviderSetupProps) {
 									)}
 								</For>
 								<Show when={filteredPresetProviders().length === 0}>
-									<p class="ns-provider-stepper__provider-empty">
+									<p class=":uno: col-span-full m-0 p-4 border border-dashed border-[var(--background-modifier-border)] rounded-[var(--radius-m)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.5] text-center">
 										{t('chatbox.setup.custom.noProviderResults')}
 									</p>
 								</Show>
 							</div>
 
-							<div class="ns-provider-stepper__actions">
+							<div class=":uno: ns-provider-stepper__actions flex items-center justify-end gap-2 w-full mt-0.5">
 								<button
 									type="button"
 									class="ns-provider-stepper__button is-secondary"
@@ -739,15 +758,15 @@ export function ProviderSetup(props: ProviderSetupProps) {
 
 					<Show when={route() === 'custom' && customStep() === 'connection'}>
 						<form
-							class="ns-provider-stepper__form"
+							class=":uno: ns-provider-stepper__form flex flex-col gap-3.5"
 							onSubmit={(event) => {
 								event.preventDefault()
 								continueToModels()
 							}}
 						>
-							<div class="ns-provider-stepper__detail-content">
-								<label class="ns-provider-stepper__field">
-									<span class="ns-provider-stepper__field-label">
+							<div class=":uno: ns-provider-stepper__detail-content flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto overscroll-contain">
+								<label class=":uno: ns-provider-stepper__field flex flex-col gap-1.5">
+									<span class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.custom.nameLabel')}
 									</span>
 									<input
@@ -757,13 +776,13 @@ export function ProviderSetup(props: ProviderSetupProps) {
 										placeholder={t('chatbox.setup.custom.namePlaceholder')}
 										onInput={(event) => setName(event.currentTarget.value)}
 									/>
-									<span class="ns-provider-stepper__field-hint">
+									<span class=":uno: text-[var(--text-muted)] text-[11px] leading-[1.45] break-words">
 										{t('chatbox.setup.custom.nameHint')}
 									</span>
 								</label>
 
-								<label class="ns-provider-stepper__field">
-									<span class="ns-provider-stepper__field-label">
+								<label class=":uno: ns-provider-stepper__field flex flex-col gap-1.5">
+									<span class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.custom.apiFormatLabel')}
 									</span>
 									<select
@@ -776,13 +795,13 @@ export function ProviderSetup(props: ProviderSetupProps) {
 											)}
 										</For>
 									</select>
-									<span class="ns-provider-stepper__field-hint">
+									<span class=":uno: text-[var(--text-muted)] text-[11px] leading-[1.45] break-words">
 										{t('chatbox.setup.custom.apiFormatHint')}
 									</span>
 								</label>
 
-								<label class="ns-provider-stepper__field">
-									<span class="ns-provider-stepper__field-label">
+								<label class=":uno: ns-provider-stepper__field flex flex-col gap-1.5">
+									<span class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.custom.baseUrlLabel')}
 									</span>
 									<input
@@ -796,13 +815,13 @@ export function ProviderSetup(props: ProviderSetupProps) {
 										}
 										onInput={(event) => setApi(event.currentTarget.value)}
 									/>
-									<span class="ns-provider-stepper__field-hint">
+									<span class=":uno: text-[var(--text-muted)] text-[11px] leading-[1.45] break-words">
 										{t('chatbox.setup.custom.baseUrlHint')}
 									</span>
 								</label>
 
-								<label class="ns-provider-stepper__field">
-									<span class="ns-provider-stepper__field-label">
+								<label class=":uno: ns-provider-stepper__field flex flex-col gap-1.5">
+									<span class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.custom.apiKeyLabel')}
 									</span>
 									<input
@@ -812,24 +831,29 @@ export function ProviderSetup(props: ProviderSetupProps) {
 										placeholder={t('chatbox.setup.custom.apiKeyPlaceholder')}
 										onInput={(event) => setApiKey(event.currentTarget.value)}
 									/>
-									<span class="ns-provider-stepper__field-hint">
+									<span class=":uno: text-[var(--text-muted)] text-[11px] leading-[1.45] break-words">
 										{t('chatbox.setup.custom.apiKeyHint')}
 									</span>
 								</label>
 
-								<label class="ns-provider-stepper__toggle">
+								<label class=":uno: ns-provider-stepper__surface flex items-start gap-2 px-3 py-2.5 cursor-pointer">
 									<input
 										type="checkbox"
+										class=":uno: shrink-0 mt-0.5"
 										checked={allowBrowserCors()}
 										onChange={(event) => void changeCors(event.currentTarget)}
 									/>
-									<span>
-										<strong>{t('chatbox.setup.custom.corsLabel')}</strong>
-										<span>{t('chatbox.setup.custom.corsHint')}</span>
+									<span class=":uno: flex flex-col gap-0.5 min-w-0">
+										<strong class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-smaller)] leading-[1.35]">
+											{t('chatbox.setup.custom.corsLabel')}
+										</strong>
+										<span class=":uno: text-[var(--text-muted)] text-[11px] leading-[1.45]">
+											{t('chatbox.setup.custom.corsHint')}
+										</span>
 									</span>
 								</label>
 							</div>
-							<div class="ns-provider-stepper__actions">
+							<div class=":uno: ns-provider-stepper__actions flex items-center justify-end gap-2 w-full mt-0.5">
 								<button
 									type="button"
 									class="ns-provider-stepper__button is-secondary"
@@ -849,11 +873,11 @@ export function ProviderSetup(props: ProviderSetupProps) {
 					</Show>
 
 					<Show when={route() === 'custom' && customStep() === 'models'}>
-						<div class="ns-provider-stepper__models">
-							<div class="ns-provider-stepper__detail-content">
-								<div class="ns-provider-stepper__model-toolbar">
-									<div>
-										<div class="ns-provider-stepper__section-title">
+						<div class=":uno: ns-provider-stepper__models flex flex-col gap-3.5">
+							<div class=":uno: ns-provider-stepper__detail-content flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto overscroll-contain">
+								<div class=":uno: ns-provider-stepper__model-toolbar ns-provider-stepper__copy flex items-start justify-between gap-3">
+									<div class=":uno: flex flex-col gap-1">
+										<div class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 											{t('chatbox.setup.custom.availableModelsTitle')}
 										</div>
 										<p>{t('chatbox.setup.custom.availableModelsHint')}</p>
@@ -881,12 +905,12 @@ export function ProviderSetup(props: ProviderSetupProps) {
 									/>
 								</Show>
 
-								<div class="ns-provider-stepper__manual-model">
-									<div class="ns-provider-stepper__section-title">
+								<div class=":uno: ns-provider-stepper__copy flex flex-col gap-1.5">
+									<div class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.custom.manualModelTitle')}
 									</div>
 									<p>{t('chatbox.setup.custom.manualModelHint')}</p>
-									<div class="ns-provider-stepper__inline-form">
+									<div class=":uno: ns-provider-stepper__inline-form grid grid-cols-[minmax(0,1fr)_auto] gap-2">
 										<input
 											type="text"
 											value={manualModelId()}
@@ -915,8 +939,8 @@ export function ProviderSetup(props: ProviderSetupProps) {
 									</div>
 								</div>
 
-								<div class="ns-provider-stepper__selected-models">
-									<div class="ns-provider-stepper__section-title">
+								<div class=":uno: ns-provider-stepper__selected-models ns-provider-stepper__copy flex flex-col gap-1.5">
+									<div class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold leading-[1.35]">
 										{t('chatbox.setup.custom.selectedModelsTitle', {
 											count: selectedModelList().length,
 										})}
@@ -927,22 +951,26 @@ export function ProviderSetup(props: ProviderSetupProps) {
 											<p>{t('chatbox.setup.custom.selectedModelsEmpty')}</p>
 										}
 									>
-										<ul>
+										<ul class=":uno: grid gap-1.5 max-h-72 overflow-y-auto overscroll-contain m-0 p-0 pr-1 list-none">
 											<For each={selectedModelList()}>
 												{(model) => (
-													<li>
-														<span>
-															<div class="ns-provider-stepper__model-heading">
-																<strong>{modelName(model)}</strong>
+													<li class=":uno: ns-provider-stepper__surface flex items-center justify-between gap-2.5 px-2.5 py-2">
+														<span class=":uno: flex flex-col flex-auto gap-0.5 min-w-0">
+															<div class=":uno: flex flex-wrap items-center gap-1 min-w-0">
+																<strong class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-smaller)] font-semibold leading-[1.35] break-words">
+																	{modelName(model)}
+																</strong>
 																<For each={model.modalities.input}>
 																	{(modality) => (
-																		<span class="ns-provider-stepper__modality-chip">
+																		<span class=":uno: px-1.5 py-px border border-solid border-[var(--background-modifier-border)] rounded-full text-[var(--text-muted)] text-[11px] leading-[1.4]">
 																			{modality}
 																		</span>
 																	)}
 																</For>
 															</div>
-															<span>{model.id}</span>
+															<span class=":uno: text-[var(--text-faint)] font-mono text-[11px] leading-[1.35] break-words">
+																{model.id}
+															</span>
 														</span>
 														<Show when={props.onEditModel}>
 															<button
@@ -971,7 +999,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 									</Show>
 								</div>
 							</div>
-							<div class="ns-provider-stepper__actions">
+							<div class=":uno: ns-provider-stepper__actions flex items-center justify-end gap-2 w-full mt-0.5">
 								<button
 									type="button"
 									class="ns-provider-stepper__button is-secondary"
@@ -992,20 +1020,20 @@ export function ProviderSetup(props: ProviderSetupProps) {
 					</Show>
 
 					<Show when={route() === 'custom' && customStep() === 'review'}>
-						<div class="ns-provider-stepper__review">
-							<dl class="ns-provider-stepper__summary">
-								<div>
+						<div class=":uno: flex flex-1 flex-col gap-3.5 min-h-0 overflow-y-auto overscroll-contain">
+							<dl class=":uno: ns-provider-stepper__summary grid grid-cols-2 gap-2.5 m-0">
+								<div class=":uno: ns-provider-stepper__surface flex flex-col gap-1 min-w-0 px-3 py-2.5">
 									<dt>{t('chatbox.setup.custom.reviewProvider')}</dt>
 									<dd>{name()}</dd>
 								</div>
-								<div>
+								<div class=":uno: ns-provider-stepper__surface flex flex-col gap-1 min-w-0 px-3 py-2.5">
 									<dt>{t('chatbox.setup.custom.reviewApiFormat')}</dt>
 									<dd>
 										{apiFormatOptions().find((option) => option.value === npm())
 											?.label || npm()}
 									</dd>
 								</div>
-								<div>
+								<div class=":uno: ns-provider-stepper__surface flex flex-col gap-1 min-w-0 px-3 py-2.5">
 									<dt>{t('chatbox.setup.custom.reviewEndpoint')}</dt>
 									<dd>
 										{api().trim() ||
@@ -1013,7 +1041,7 @@ export function ProviderSetup(props: ProviderSetupProps) {
 											t('settings.ai.providers.defaultEndpoint')}
 									</dd>
 								</div>
-								<div>
+								<div class=":uno: ns-provider-stepper__surface flex flex-col gap-1 min-w-0 px-3 py-2.5">
 									<dt>{t('chatbox.setup.custom.reviewModels')}</dt>
 									<dd>
 										{selectedModelList()
@@ -1023,14 +1051,14 @@ export function ProviderSetup(props: ProviderSetupProps) {
 								</div>
 							</dl>
 							<Show when={!props.editor}>
-								<div class="ns-provider-stepper__review-note">
-									<span class=":uno: i-lucide-circle-check-big size-4" />
+								<div class=":uno: ns-provider-stepper__review-note flex items-start gap-2 mt-3 px-3 py-2.5 rounded-[var(--radius-m)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.5]">
+									<span class=":uno: i-lucide-circle-check-big size-4 shrink-0 text-[var(--color-green)]" />
 									<span>{t('chatbox.setup.custom.reviewHint')}</span>
 								</div>
 							</Show>
 						</div>
 
-						<div class="ns-provider-stepper__actions">
+						<div class=":uno: ns-provider-stepper__actions flex items-center justify-end gap-2 w-full mt-0.5">
 							<button
 								type="button"
 								class="ns-provider-stepper__button is-secondary"
@@ -1057,8 +1085,11 @@ export function ProviderSetup(props: ProviderSetupProps) {
 
 					<Show when={error()}>
 						{(message) => (
-							<div class="ns-provider-stepper__error" role="alert">
-								<span class=":uno: i-lucide-circle-alert size-4" />
+							<div
+								class=":uno: ns-provider-stepper__error flex items-start gap-2 mt-3 px-3 py-2.5 rounded-[var(--radius-m)] text-[var(--text-error)] text-size-[var(--font-ui-smaller)] leading-[1.5] break-words"
+								role="alert"
+							>
+								<span class=":uno: i-lucide-circle-alert size-4 shrink-0" />
 								<span>{message()}</span>
 							</div>
 						)}

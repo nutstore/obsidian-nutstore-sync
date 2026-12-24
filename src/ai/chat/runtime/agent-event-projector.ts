@@ -5,26 +5,40 @@ import type {
 	ToolCallPart,
 	ToolSet,
 } from 'ai'
-import type { ChatSession } from '~/ai/chat/domain'
+import type {
+	ChatSession,
+	AppUIMessage,
+	ChatAgentState,
+	ChatMessageMeta,
+	AppToolMetadata,
+} from '~/ai/chat/types'
+import type { ReversibleToolOp } from '~/migrations/versioned-types'
 import { extractErrorMessage } from '~/ai/chat/error-utils'
 import type { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { normalizeReversibleToolOpRecord } from '~/ai/chat/messages/reversible-op-utils'
 import { isTerminalToolPart } from '~/ai/chat/messages/ui-message'
-import type { SessionRuntimeState } from '~/ai/chat/runtime/chat-state'
+import type { ActiveMasterTurn } from '~/ai/chat/runtime/master-turn-scheduler'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type {
-	AppUIMessage,
-	ChatAgentState,
-	ChatMessageMeta,
-	ReversibleToolOp,
-} from '~/ai/chat/types'
-import type { AppToolMetadata } from '~/ai/core/types'
 
 /**
  * Upper bound on how often streamed deltas rebuild the view. Discrete events
  * (step start, tool execution, assistant step) are never throttled.
  */
 const STREAM_UPDATE_INTERVAL_MS = 50
+/** Large streamed tool payloads (e.g. `apply_patch`) back off to cap partial JSON re-parsing. */
+const LARGE_TOOL_INPUT_BACKOFF_START_CHARS = 2_048
+const MAX_TOOL_INPUT_UPDATE_INTERVAL_MS = 500
+
+function toolInputUpdateIntervalMs(inputLength: number): number {
+	if (inputLength <= LARGE_TOOL_INPUT_BACKOFF_START_CHARS) {
+		return STREAM_UPDATE_INTERVAL_MS
+	}
+	return Math.min(
+		MAX_TOOL_INPUT_UPDATE_INTERVAL_MS,
+		STREAM_UPDATE_INTERVAL_MS +
+			Math.floor((inputLength - LARGE_TOOL_INPUT_BACKOFF_START_CHARS) / 128),
+	)
+}
 
 export type AgentProjectionEvent =
 	| { type: 'step-start' }
@@ -59,7 +73,7 @@ export type AgentProjectionEvent =
 interface AgentEventProjectorOptions {
 	session: ChatSession
 	agent: ChatAgentState
-	runtime?: SessionRuntimeState
+	turn?: Pick<ActiveMasterTurn, 'phase'>
 	store: SessionStore
 	messageFactory: MessageFactory
 	notify: () => void
@@ -79,7 +93,7 @@ export class AgentEventProjector {
 
 		switch (event.type) {
 			case 'step-start':
-				if (this.options.runtime) this.options.runtime.runState = 'thinking'
+				if (this.options.turn) this.options.turn.phase = 'thinking'
 				this.options.notify()
 				return
 			case 'text-delta':
@@ -112,9 +126,15 @@ export class AgentEventProjector {
 				const nextInput = input + event.delta
 				this.toolInputs.set(event.id, nextInput)
 				// Partial JSON parsing walks the whole accumulated input, so it shares
-				// the frame budget with the notify it feeds. The authoritative input
-				// arrives as a discrete tool-execution-start event.
-				if (!this.takeStreamUpdateWindow()) return
+				// the frame budget with the notify it feeds and backs off as the
+				// payload grows (e.g. large `apply_patch` diffs). The authoritative
+				// input arrives as a discrete tool-execution-start event.
+				if (
+					!this.takeStreamUpdateWindow(
+						toolInputUpdateIntervalMs(nextInput.length),
+					)
+				)
+					return
 				const { value } = await parsePartialJson(nextInput)
 				if (!this.options.isTurnAlive()) return
 				const part = this.assistantMessage?.parts.find(
@@ -161,8 +181,7 @@ export class AgentEventProjector {
 				this.options.agent.toolTimings[event.toolCall.toolCallId] ??= {
 					startedAt: Date.now(),
 				}
-				if (this.options.runtime)
-					this.options.runtime.runState = 'waiting_for_tools'
+				if (this.options.turn) this.options.turn.phase = 'waiting_for_tools'
 				this.touch()
 				this.options.notify()
 				return
@@ -248,8 +267,7 @@ export class AgentEventProjector {
 				}
 				this.assistantMessage = message
 				if (message.parts.some((part) => part.type === 'dynamic-tool')) {
-					if (this.options.runtime)
-						this.options.runtime.runState = 'waiting_for_tools'
+					if (this.options.turn) this.options.turn.phase = 'waiting_for_tools'
 				}
 				this.touch()
 				await this.options.store.persistSession(this.options.session)
@@ -258,7 +276,6 @@ export class AgentEventProjector {
 			}
 			case 'tool-results': {
 				if (!this.options.isTurnAlive()) return
-				let titleUpdated = false
 				for (const outcome of event.outcomes) {
 					const target = this.options.messageFactory.findToolPart(
 						this.options.agent,
@@ -307,7 +324,6 @@ export class AgentEventProjector {
 							this.options.session,
 							metadata.sessionTitle,
 						)
-						titleUpdated = true
 					}
 					this.options.messageFactory.setMessageOperations(
 						this.options.agent,
@@ -326,9 +342,6 @@ export class AgentEventProjector {
 				this.assistantMessage = undefined
 				this.touch()
 				await this.options.store.persistSession(this.options.session)
-				if (titleUpdated) {
-					await this.options.store.persistMetaAndIndex()
-				}
 				this.options.notify()
 			}
 		}
@@ -349,9 +362,9 @@ export class AgentEventProjector {
 	 * proportional to frames instead of tokens. Discrete lifecycle events still
 	 * notify immediately and carry the final state of a throttled stream.
 	 */
-	private takeStreamUpdateWindow() {
+	private takeStreamUpdateWindow(intervalMs = STREAM_UPDATE_INTERVAL_MS) {
 		const now = Date.now()
-		if (now - this.lastStreamUpdateAt < STREAM_UPDATE_INTERVAL_MS) return false
+		if (now - this.lastStreamUpdateAt < intervalMs) return false
 		this.lastStreamUpdateAt = now
 		return true
 	}

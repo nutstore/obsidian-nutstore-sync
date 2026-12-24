@@ -5,22 +5,31 @@ import { parseMobileAppDownloadFileChunkSize } from './download-chunk-size'
 import { writeLocalBinary } from './local-vault-io'
 import logger from './logger'
 import { mkdirsVault } from './mkdirs-vault'
+import { toArrayBuffer } from './uint8array-to-arraybuffer'
 
 export interface DownloadRemoteFileOptions {
 	vault: Vault
 	webdav: WebDAVClient
 	remotePath: string
 	localPath: string
-	remoteSize: number
+	remoteSize?: number
 	mobileAppDownloadFileChunkSize?: string
+	/** Called immediately before replacing the local file. */
+	beforeWrite?: () => Promise<boolean>
 }
 
 export async function downloadRemoteFile(options: DownloadRemoteFileOptions) {
-	if (!Platform.isMobileApp) {
-		await downloadRemoteFileWhole(options)
-		return
+	if (
+		!Platform.isMobileApp ||
+		options.remoteSize === undefined ||
+		options.remoteSize <= 0
+	) {
+		return downloadRemoteFileWhole(options)
 	}
-	await downloadRemoteFileInChunks(options)
+	return downloadRemoteFileInChunks({
+		...options,
+		remoteSize: options.remoteSize,
+	})
 }
 
 export function bufferLikeToArrayBuffer(buffer: BufferLike): ArrayBuffer {
@@ -30,23 +39,36 @@ export function bufferLikeToArrayBuffer(buffer: BufferLike): ArrayBuffer {
 	return toArrayBuffer(buffer)
 }
 
+export async function readRemoteBinary(
+	webdav: WebDAVClient,
+	remotePath: string,
+	remoteSize?: number,
+) {
+	const file = (await webdav.getFileContents(remotePath, {
+		format: 'binary',
+		details: false,
+	})) as BufferLike
+	const arrayBuffer = bufferLikeToArrayBuffer(file)
+	if (remoteSize !== undefined && arrayBuffer.byteLength !== remoteSize) {
+		throw new Error('Remote Size Not Match!')
+	}
+	return arrayBuffer
+}
+
 async function downloadRemoteFileWhole({
 	vault,
 	webdav,
 	remotePath,
 	localPath,
 	remoteSize,
+	beforeWrite,
 }: DownloadRemoteFileOptions) {
-	const file = (await webdav.getFileContents(remotePath, {
-		format: 'binary',
-		details: false,
-	})) as BufferLike
-	const arrayBuffer = bufferLikeToArrayBuffer(file)
-	if (arrayBuffer.byteLength !== remoteSize) {
-		throw new Error('Remote Size Not Match!')
-	}
-	await mkdirsVault(vault, dirname(localPath))
+	const arrayBuffer = await readRemoteBinary(webdav, remotePath, remoteSize)
+	if (beforeWrite && !(await beforeWrite()))
+		throw new Error('Local file changed while downloading')
+	await mkdirsVault(vault, dirname(normalizePath(localPath)))
 	await writeLocalBinary(vault, localPath, arrayBuffer)
+	return arrayBuffer
 }
 
 async function downloadRemoteFileInChunks({
@@ -56,14 +78,10 @@ async function downloadRemoteFileInChunks({
 	localPath,
 	remoteSize,
 	mobileAppDownloadFileChunkSize,
-}: DownloadRemoteFileOptions) {
+	beforeWrite,
+}: DownloadRemoteFileOptions & { remoteSize: number }) {
 	const normalizedLocalPath = normalizePath(localPath)
 	await mkdirsVault(vault, dirname(normalizedLocalPath))
-
-	if (remoteSize === 0) {
-		await writeLocalBinary(vault, normalizedLocalPath, new ArrayBuffer(0))
-		return
-	}
 
 	const chunkSize = parseMobileAppDownloadFileChunkSize(
 		mobileAppDownloadFileChunkSize,
@@ -108,15 +126,9 @@ async function downloadRemoteFileInChunks({
 	if (offset !== remoteSize) {
 		throw new Error('Remote Size Not Match!')
 	}
+	if (beforeWrite && !(await beforeWrite()))
+		throw new Error('Local file changed while downloading')
 	await writeLocalBinary(vault, normalizedLocalPath, content)
 	logger.info(`[ChunkedDownload] done ${remotePath} (${chunkIndex} chunks)`)
-}
-
-function toArrayBuffer(buf: Uint8Array): ArrayBuffer {
-	if (!(buf.buffer instanceof ArrayBuffer)) {
-		const copy = new ArrayBuffer(buf.byteLength)
-		new Uint8Array(copy).set(buf)
-		return copy
-	}
-	return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+	return content
 }

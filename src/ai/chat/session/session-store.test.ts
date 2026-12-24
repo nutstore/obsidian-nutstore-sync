@@ -1,41 +1,37 @@
-import { describe, expect, it, vi } from 'vitest'
-import { Notice } from 'obsidian'
+import type { App } from 'obsidian'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { MemoryVault } from '@test/harness/memory-vault'
+import { obsidianRuntime } from '@test/obsidian-runtime'
 import { ChatState } from '~/ai/chat/runtime/chat-state'
 import type { Selection } from '~/ai/chat/runtime/selection'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
-import { SessionsFileBackend } from './session-files'
+import { SessionsFileBackend, getChatSessionPath } from './session-files'
+import { UnsupportedChatSchemaVersionError } from './session-schema'
 import { encodeChatSessionForStorage } from './session-persistence'
 import { SessionStore, SessionUnavailableError } from './session-store'
 
-vi.mock('obsidian', () => ({
-	Notice: vi.fn(),
-	normalizePath: (path: string) => path,
-	Platform: { isWin: false, isMacOS: true, isLinux: false },
-}))
 vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
 
+afterEach(() => {
+	obsidianRuntime.reset()
+})
+
 describe('session loading failures', () => {
-	it('checks the model selection when migrating a legacy session', () => {
+	it('checks the model selection for a current session', () => {
 		const sanitizeSessionSelection = vi.fn(() => true)
 		const store = new SessionStore(
 			new ChatState(),
 			{ sanitizeSessionSelection } as unknown as Selection,
 			{} as SessionsFileBackend,
-			{
-				listSessionKeys: async () => [],
-				getSession: async () => undefined,
-				unsetSession: async () => {},
-				getMeta: async () => ({ meta: null, index: [] }),
-			},
 		)
 		const result = store.rehydrateSession({
-			id: 'legacy-旧对话-🌿',
+			id: 'current-当前对话-🌿',
 			createdAt: 1,
 			updatedAt: 1,
 			model: { providerId: 'missing-失效-🌿', modelId: 'model-模型-🌿' },
-			fragments: [],
-			activeFragmentId: 'fragment-片段-🌿',
+			schemaVersion: 2,
+			subagents: { master: createEmptyMasterAgent(1) },
 		})
 		expect(result.changed).toBe(true)
 		expect(sanitizeSessionSelection).toHaveBeenCalledWith(result.session)
@@ -65,12 +61,6 @@ describe('session loading failures', () => {
 			new ChatState(),
 			{} as Selection,
 			{} as SessionsFileBackend,
-			{
-				listSessionKeys: async () => [],
-				getSession: async () => undefined,
-				unsetSession: async () => {},
-				getMeta: async () => ({ meta: null, index: [] }),
-			},
 		)
 		const normalized = store.normalizeSession(session).session.subagents.master
 		for (const map of [
@@ -86,7 +76,7 @@ describe('session loading failures', () => {
 	it.each([null, undefined, { mode: 'summary', preservedTurnCount: null }])(
 		'reports invalid checkpoint data through the unavailable-session boundary (%j)',
 		async (data) => {
-			vi.mocked(Notice).mockClear()
+			obsidianRuntime.reset()
 			const session: ChatSession = {
 				schemaVersion: 2,
 				id: 'neutral-中性-🌿',
@@ -104,30 +94,72 @@ describe('session loading failures', () => {
 					},
 				]),
 			)
-			const backend = Object.create(
-				SessionsFileBackend.prototype,
-			) as SessionsFileBackend
-			vi.spyOn(backend, 'readSessionFile').mockResolvedValue({
+			const backend = new SessionsFileBackend(new MemoryVault().app)
+			await backend.writeSessionFile(session.id, {
 				session: await encodeChatSessionForStorage(session),
 			})
-			vi.spyOn(backend, 'listSessionIds').mockResolvedValue([session.id])
-			vi.spyOn(backend, 'readMetaFile').mockResolvedValue(null)
 			const state = new ChatState()
-			const store = new SessionStore(state, {} as Selection, backend, {
-				listSessionKeys: async () => [],
-				getSession: async () => undefined,
-				unsetSession: async () => {},
-				getMeta: async () => ({ meta: null, index: [] }),
-			})
-			vi.spyOn(store, 'persistMetaAndIndex').mockResolvedValue()
+			const store = new SessionStore(state, {} as Selection, backend)
 			await expect(store.loadSessionById(session.id)).rejects.toBeInstanceOf(
 				SessionUnavailableError,
 			)
-			expect(Notice).toHaveBeenCalledWith(
-				'chatbox.errors.corruptSessionFile',
-				10000,
-			)
+			expect(obsidianRuntime.notices).toContainEqual({
+				message: 'chatbox.errors.corruptSessionFile',
+				timeout: 10000,
+			})
 			expect(state.loadedSessions.has(session.id)).toBe(false)
 		},
 	)
+
+	it('does not fall back to v162 storage or overwrite disk when a session file uses an unsupported future envelope schemaVersion', async () => {
+		const mem = new MemoryVault({ name: 'FutureSessionStoreVault' })
+		const app = mem.app as unknown as App
+		const backend = new SessionsFileBackend(app)
+		const id = 'future-envelope-会话-🌱'
+		const sessionPath = getChatSessionPath(id)
+		const futurePayload = JSON.stringify({
+			schemaVersion: 3,
+			session: await encodeChatSessionForStorage({
+				schemaVersion: 2,
+				id,
+				createdAt: 1,
+				updatedAt: 2,
+				subagents: { master: createEmptyMasterAgent(1) },
+			}),
+			title: '未来版本会话 🌱',
+		})
+		mem.seedFile(sessionPath, futurePayload)
+		const state = new ChatState()
+		const store = new SessionStore(
+			state,
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+		)
+
+		let caught: unknown
+		try {
+			await store.loadSessionById(id)
+		} catch (error) {
+			caught = error
+		}
+		expect(caught).toBeInstanceOf(SessionUnavailableError)
+		expect((caught as Error).cause).toBeInstanceOf(
+			UnsupportedChatSchemaVersionError,
+		)
+		expect(await app.vault.adapter.read(sessionPath)).toBe(futurePayload)
+	})
+
+	it('does not read pre-migration storage after startup migration', async () => {
+		const mem = new MemoryVault({ name: 'CurrentSessionOnlyVault' })
+		const backend = new SessionsFileBackend(mem.app as unknown as App)
+		const store = new SessionStore(
+			new ChatState(),
+			{ sanitizeSessionSelection: () => false } as unknown as Selection,
+			backend,
+		)
+
+		await expect(
+			store.loadSessionById('旧会话-中性-🌿'),
+		).rejects.toBeInstanceOf(SessionUnavailableError)
+	})
 })

@@ -24,6 +24,29 @@ export function normalizeVirtualPath(inputPath: string) {
 	return pathPosix.resolve('/', inputPath.normalize('NFC'))
 }
 
+export function splitNormalizedVirtualPath(normalizedPath: string): string[] {
+	return normalizedPath === '/' ? [] : normalizedPath.slice(1).split('/')
+}
+
+/**
+ * Matches a virtual mount prefix by whole path segments, ignoring case.
+ * Returns the path inside the mount, or `undefined` when it does not match.
+ */
+export function matchVirtualMountPrefix(
+	candidateSegments: readonly string[],
+	mountSegments: readonly string[],
+): string | undefined {
+	if (candidateSegments.length < mountSegments.length) return undefined
+	for (let i = 0; i < mountSegments.length; i++) {
+		if (candidateSegments[i].toLowerCase() !== mountSegments[i].toLowerCase()) {
+			return undefined
+		}
+	}
+	return candidateSegments.length === mountSegments.length
+		? '/'
+		: `/${candidateSegments.slice(mountSegments.length).join('/')}`
+}
+
 export function toRelativePath(path: string) {
 	const normalized = normalizeVirtualPath(path)
 	return normalized === '/' ? '' : normalized.slice(1)

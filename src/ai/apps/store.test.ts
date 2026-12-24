@@ -3,25 +3,36 @@ import {
 	APP_DATA_FILE,
 	APP_LOG_FILE,
 	APP_MANIFEST_FILE,
+	APP_PERMISSIONS_FILE,
 	APP_ROOT_DIR,
 	APP_STATE_FILE,
 	appDirectoryPath,
+	appPermissionsKey,
 } from './paths'
 import { emptyAppManifest } from './manifest'
 import { newAppState } from './store'
 import { MAX_VALUE_BYTES } from './capabilities/kv'
 import { AppStore } from './store'
 import { AppLifecycleQueue } from './lifecycle'
-import { writeLocalTextAtomic } from '~/utils/local-vault-io'
+import {
+	asSecretStorage,
+	MemorySecretStorage,
+} from '@test/harness/memory-secret-storage'
+import {
+	getLocalObjectStorageDir,
+	writeLocalTextAtomic,
+} from '~/utils/local-vault-io'
 
 const disk = vi.hoisted(() => new Map<string, string>())
+const binary = vi.hoisted(() => new Map<string, ArrayBuffer>())
 const pathListeners = vi.hoisted(() => new Set<(path: string) => void>())
 vi.mock('~/utils/mkdirs-vault', () => ({ mkdirsVault: async () => {} }))
-vi.mock('~/utils/local-vault-io', () => {
+vi.mock('~/utils/local-vault-io', async (importOriginal) => {
 	const emit = (path: string) => {
 		for (const listener of pathListeners) listener(path)
 	}
 	return {
+		...(await importOriginal<typeof import('~/utils/local-vault-io')>()),
 		onLocalPathChanged: (listener: (path: string) => void) => {
 			pathListeners.add(listener)
 			return () => pathListeners.delete(listener)
@@ -30,13 +41,25 @@ vi.mock('~/utils/local-vault-io', () => {
 			if (!disk.has(path)) throw new Error(`Missing file: ${path}`)
 			return disk.get(path)!
 		},
-		writeLocalTextAtomic: async (
+		writeLocalTextAtomic: vi.fn(
+			async (_vault: unknown, path: string, content: string) => {
+				disk.set(path, content)
+				emit(path)
+			},
+		),
+		verifyAdapterBytes: async (
 			_vault: unknown,
 			path: string,
-			content: string,
+			expected: ArrayBuffer,
 		) => {
-			disk.set(path, content)
-			emit(path)
+			const actual = binary.get(path)
+			if (
+				!actual ||
+				new Uint8Array(actual).some(
+					(byte, i) => byte !== new Uint8Array(expected)[i],
+				)
+			)
+				throw new Error(`Bytes did not verify: ${path}`)
 		},
 		removeLocalPath: async (_app: unknown, path: string) => {
 			for (const key of [...disk.keys()])
@@ -55,6 +78,7 @@ const adapter = {
 		const target = normalize(path)
 		return (
 			disk.has(target) ||
+			binary.has(target) ||
 			[...disk.keys()].some((key) => key.startsWith(`${target}/`))
 		)
 	},
@@ -72,17 +96,43 @@ const adapter = {
 		}
 		return { files, folders: [...folders] }
 	},
+	read: async (path: string) => {
+		const target = normalize(path)
+		if (!disk.has(target)) throw new Error(`Missing file: ${target}`)
+		return disk.get(target)!
+	},
+	write: async (path: string, content: string) => {
+		disk.set(normalize(path), content)
+	},
+	readBinary: async (path: string) => {
+		const target = normalize(path)
+		const content = binary.get(target)
+		if (!content) throw new Error(`Missing file: ${target}`)
+		return content.slice(0)
+	},
+	writeBinary: async (path: string, content: ArrayBuffer) => {
+		binary.set(normalize(path), content.slice(0))
+	},
+	remove: async (path: string) => {
+		const target = normalize(path)
+		disk.delete(target)
+		binary.delete(target)
+	},
 }
 const app = {
+	appId: 'test-app',
 	vault: { adapter, configDir: '.obsidian' },
 	fileManager: {},
+	secretStorage: asSecretStorage(new MemorySecretStorage()),
 } as unknown as ConstructorParameters<typeof AppStore>[0]
+const TEST_APP_ID = 'test-app'
 
 function directory(id: string) {
 	return appDirectoryPath(id)
 }
 function seedFile(path: string, content: string) {
 	disk.set(path, content)
+	binary.delete(path)
 }
 function seedApp(
 	id = 'org.example.checklist',
@@ -100,6 +150,7 @@ let lifecycle: AppLifecycleQueue
 beforeEach(() => {
 	lifecycle = new AppLifecycleQueue()
 	disk.clear()
+	binary.clear()
 	pathListeners.clear()
 })
 
@@ -473,10 +524,20 @@ describe('App store over real vault directories', () => {
 
 		events.length = 0
 		await store.transact(created.id, [{ key: '计数 Count', value: 2 }])
+		await store.grantPermission(created.id, 'write')
 		await writeLocalTextAtomic(
 			app.vault,
 			path(created.id, APP_DATA_FILE),
 			JSON.stringify({ schemaVersion: 1, kv: {} }),
+		)
+		await writeLocalTextAtomic(
+			app.vault,
+			path(created.id, APP_PERMISSIONS_FILE),
+			JSON.stringify({
+				schemaVersion: 1,
+				autoApprovedOperations: ['write'],
+				updatedAt: 1,
+			}),
 		)
 		await writeLocalTextAtomic(app.vault, path(created.id, APP_LOG_FILE), '')
 		expect(events).toEqual([])
@@ -502,5 +563,86 @@ describe('App store over real vault directories', () => {
 		expect(events).toEqual([])
 		unsubscribe()
 		expect(pathListeners.size).toBe(0)
+	})
+
+	it('persists, deduplicates, revokes, and clears App permissions in device-local state', async () => {
+		const store = new AppStore(app, lifecycle)
+		const created = await store.create(
+			'org.example.notes',
+			'中性笔记 Neutral notes 🌿',
+		)
+		const permissionsPath = `${getLocalObjectStorageDir(app.vault.configDir, TEST_APP_ID)}/plain/data/${appPermissionsKey(created.id)}`
+
+		expect(await store.readPermissions(created.id)).toEqual({
+			schemaVersion: 1,
+			autoApprovedOperations: [],
+			updatedAt: 0,
+		})
+		expect(binary.has(permissionsPath)).toBe(false)
+
+		await store.grantPermission(created.id, 'write')
+		await store.grantPermission(created.id, 'write')
+		await store.grantPermission(created.id, 'mkdir')
+
+		const reloaded = await new AppStore(app, lifecycle).readPermissions(
+			created.id,
+		)
+		expect(reloaded.autoApprovedOperations).toEqual(['write', 'mkdir'])
+		expect(binary.has(permissionsPath)).toBe(true)
+
+		await store.revokePermission(created.id, 'write')
+		expect(
+			(await store.readPermissions(created.id)).autoApprovedOperations,
+		).toEqual(['mkdir'])
+
+		await store.clearPermissions(created.id)
+		expect(
+			(await store.readPermissions(created.id)).autoApprovedOperations,
+		).toEqual([])
+
+		// Corrupted permissions fail closed on read, and clearPermissions recovers.
+		binary.set(permissionsPath, new TextEncoder().encode('{bad json').buffer)
+		await expect(store.readPermissions(created.id)).rejects.toThrow(
+			/Invalid App permissions/,
+		)
+		await store.clearPermissions(created.id)
+		expect(
+			(await store.readPermissions(created.id)).autoApprovedOperations,
+		).toEqual([])
+
+		await store.remove(created.id)
+		expect(binary.has(permissionsPath)).toBe(false)
+		await expect(store.readPermissions(created.id)).rejects.toThrow(
+			/App no longer exists/,
+		)
+		await expect(store.grantPermission(created.id, 'write')).rejects.toThrow(
+			/App no longer exists/,
+		)
+	})
+
+	it('ignores v162 vault permissions.json instead of migrating or trusting it', async () => {
+		const fixture = seedApp('org.example.v162')
+		const v162Path = `${directory(fixture.id)}/${APP_PERMISSIONS_FILE}`
+		seedFile(
+			v162Path,
+			JSON.stringify({
+				schemaVersion: 1,
+				autoApprovedOperations: ['write', 'write'],
+				updatedAt: 123,
+			}),
+		)
+		const store = new AppStore(app, lifecycle)
+
+		expect(await store.readPermissions(fixture.id)).toEqual({
+			schemaVersion: 1,
+			autoApprovedOperations: [],
+			updatedAt: 0,
+		})
+		expect(disk.has(v162Path)).toBe(true)
+		expect(
+			binary.has(
+				`${getLocalObjectStorageDir(app.vault.configDir, TEST_APP_ID)}/plain/data/${appPermissionsKey(fixture.id)}`,
+			),
+		).toBe(false)
 	})
 })

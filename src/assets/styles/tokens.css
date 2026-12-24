@@ -1,0 +1,198 @@
+@unocss;
+
+/* Shared design tokens, animations, and Obsidian host shell rules. */
+:root {
+	--ns-modal-max-h: calc(100vh - 2rem);
+	--ns-text-xs: 11px;
+	--ns-accent-bg: color-mix(
+		in srgb,
+		var(--interactive-accent) 10%,
+		transparent
+	);
+	--ns-accent-bg-soft: color-mix(
+		in srgb,
+		var(--interactive-accent) 7%,
+		var(--background-secondary)
+	);
+	--ns-accent-bg-primary: color-mix(
+		in srgb,
+		var(--interactive-accent) 10%,
+		var(--background-primary)
+	);
+	--ns-accent-border: color-mix(
+		in srgb,
+		var(--interactive-accent) 32%,
+		var(--background-modifier-border)
+	);
+	--ns-accent-border-strong: color-mix(
+		in srgb,
+		var(--interactive-accent) 52%,
+		var(--background-modifier-border)
+	);
+	--ns-accent-ring: 0 0 0 2px
+		color-mix(in srgb, var(--interactive-accent) 18%, transparent);
+	--ns-error-bg: color-mix(in srgb, var(--text-error) 8%, transparent);
+	--ns-error-border: color-mix(
+		in srgb,
+		var(--text-error) 36%,
+		var(--background-modifier-border)
+	);
+	--ns-warning-bg: color-mix(in srgb, var(--text-warning) 10%, transparent);
+	--ns-warning-border: color-mix(in srgb, var(--text-warning) 50%, transparent);
+	--ns-surface-muted: color-mix(
+		in srgb,
+		var(--background-secondary) 60%,
+		var(--background-primary)
+	);
+	--ns-surface-alt: color-mix(
+		in srgb,
+		var(--background-primary-alt) 70%,
+		var(--background-primary)
+	);
+	--ns-hero-icon-bg: linear-gradient(
+		145deg,
+		color-mix(
+			in srgb,
+			var(--interactive-accent) 14%,
+			var(--background-primary)
+		),
+		color-mix(
+			in srgb,
+			var(--interactive-accent) 4%,
+			var(--background-secondary)
+		)
+	);
+	--ns-hero-icon-shadow: 0 8px 24px -10px
+		color-mix(in srgb, var(--interactive-accent) 38%, transparent);
+}
+
+@supports (height: 100dvh) {
+	:root {
+		--ns-modal-max-h: calc(100dvh - 2rem);
+	}
+}
+
+@keyframes ns-spin {
+	to {
+		transform: rotate(1turn);
+	}
+}
+
+@keyframes ns-fade-up {
+	from {
+		opacity: 0;
+		transform: translateY(5px);
+	}
+	to {
+		opacity: 1;
+		transform: translateY(0);
+	}
+}
+
+@keyframes ns-indeterminate {
+	from {
+		transform: translateX(-100%);
+	}
+	to {
+		transform: translateX(250%);
+	}
+}
+
+@keyframes ns-shimmer {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: 0% 0;
+	}
+}
+
+.nutstore-sync-spinning {
+	animation: ns-spin 2s linear infinite;
+}
+
+.nutstore-sync-progress-indeterminate {
+	animation: ns-indeterminate 1.4s ease-in-out infinite;
+}
+
+/* Obsidian's .clickable-icon sets display: flex, while its ribbon re-render only
+ * resets inline display. Combining both classes outranks that host rule. */
+.clickable-icon.nutstore-ribbon-action-hidden {
+	display: none;
+}
+
+.workspace-leaf-content[data-type='nutstore-sync-chatbox'] .view-content,
+.workspace-leaf-content[data-type='nutstore-conflict-resolver'] .view-content {
+	padding-top: 0;
+	padding-right: 0;
+	padding-left: 0;
+}
+
+/* Floating phone navigation overlays main-workspace views. Sidebars already
+ * allocate their own space, so reserve the navigation footprint only in mod-root. */
+.is-phone.is-floating-nav:not(.is-hidden-nav)
+	.workspace-split.mod-root
+	.workspace-leaf-content[data-type='nutstore-sync-chatbox']
+	.view-content,
+.is-phone.is-floating-nav:not(.is-hidden-nav)
+	.workspace-split.mod-root
+	.workspace-leaf-content[data-type='nutstore-app']
+	.view-content,
+.is-phone.is-floating-nav:not(.is-hidden-nav)
+	.workspace-split.mod-root
+	.workspace-leaf-content[data-type='nutstore-conflict-resolver']
+	.view-content,
+.is-phone.auto-full-screen:not(.is-hidden-nav)
+	.workspace-split.mod-root
+	.workspace-leaf-content[data-type='nutstore-sync-chatbox']
+	.view-content,
+.is-phone.auto-full-screen:not(.is-hidden-nav)
+	.workspace-split.mod-root
+	.workspace-leaf-content[data-type='nutstore-app']
+	.view-content,
+.is-phone.auto-full-screen:not(.is-hidden-nav)
+	.workspace-split.mod-root
+	.workspace-leaf-content[data-type='nutstore-conflict-resolver']
+	.view-content {
+	box-sizing: border-box;
+	padding-bottom: var(--view-bottom-spacing, 0px);
+	padding-bottom: max(
+		0px,
+		var(--view-bottom-spacing, 0px),
+		calc(
+			var(--navbar-height, 0px) + var(--navbar-bottom-offset, 0px) -
+				var(--keyboard-height, 0px)
+		)
+	);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.nutstore-sync-spinning,
+	.nutstore-sync-progress-indeterminate,
+	.nutstore-sync-progress__bar::after,
+	.providers-manager-modal__button.is-loading svg,
+	.ns-provider-stepper__shell,
+	.ns-provider-stepper__panel {
+		animation: none;
+	}
+
+	.nutstore-sync-progress__bar,
+	.nutstore-sync-progress__file-row,
+	.modal button.ns-sync-ignore-btn,
+	.ns-settings-tabs > button.ns-settings-tab,
+	.ns-settings-tabs > button.ns-settings-tab::before,
+	.ns-settings-tabs > button.ns-settings-tab::after,
+	.providers-manager-modal__button,
+	button.ns-provider-stepper__choice,
+	button.ns-provider-stepper__provider-option,
+	.nutstore-conflict-resolver.is-compact .ncr-sidebar,
+	.nutstore-conflict-resolver .ncr-drawer-scrim {
+		transition: none;
+	}
+
+	.chatbox-process-title-active {
+		animation: none;
+		background-image: none;
+		color: var(--text-normal);
+	}
+}

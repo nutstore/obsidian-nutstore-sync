@@ -1,4 +1,4 @@
-import type { SystemNotificationData } from '~/ai/chat/types'
+import type { SystemNotificationData } from '~/migrations/versioned-types'
 import type { ChatDisplayToolCallBlock, ChatRunState } from '~/ai/chat/types'
 export { formatDuration } from '~/utils/format-duration'
 import { describeMemoryEdit } from '~/ai/memory/memory-note'
@@ -33,7 +33,7 @@ interface ChatInputKeyEvent {
 	key: string
 	shiftKey: boolean
 	isComposing: boolean
-	/** Legacy WebKit/IME composition sentinel. */
+	/** V162 WebKit/IME composition sentinel. */
 	keyCode: number
 }
 
@@ -134,10 +134,12 @@ export function toolCallDisplayTitle(
 }
 
 export function fencedCode(language: string, value: string) {
-	const longestBacktickRun = Math.max(
-		0,
-		...Array.from(value.matchAll(/`+/g), (match) => match[0].length),
-	)
+	let longestBacktickRun = 0
+	for (const match of value.matchAll(/`+/g)) {
+		if (match[0].length > longestBacktickRun) {
+			longestBacktickRun = match[0].length
+		}
+	}
 	const fence = '`'.repeat(Math.max(3, longestBacktickRun + 1))
 	return `${fence}${language}\n${value}\n${fence}`
 }

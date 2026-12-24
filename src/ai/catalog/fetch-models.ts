@@ -1,10 +1,10 @@
 import { createModelConfig, findPresetModelById } from '~/ai/catalog/config'
-import {
-	aiModelModalitySchema,
-	type AIModelConfig,
-	type AIModelModality,
-	type AIProviderConfig,
-} from '~/ai/core/types'
+import { aiModelModalitySchema } from '~/migrations/versioned-types/providers'
+import type {
+	AIModelConfig,
+	AIModelModality,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 import { getProviderDefaultBaseURL } from '~/ai/providers/defaults'
 import { createProviderFetch } from '~/ai/transport/provider-fetch'
 import i18n from '~/i18n'

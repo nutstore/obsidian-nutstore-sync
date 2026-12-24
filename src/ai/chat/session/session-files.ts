@@ -1,51 +1,33 @@
+import { isPersistedChatSession } from '~/migrations/versioned-types/chat-session'
 import { normalizePath, type App } from 'obsidian'
-import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
+import { sha256 } from 'ohash'
+import { dirname } from 'path-browserify'
+import { runAsyncPool } from '~/utils/async-pool'
+import { mkdirsVault } from '~/utils/mkdirs-vault'
+import {
+	UnsupportedChatSchemaVersionError,
+	getUnsupportedChatSessionSchemaVersion,
+} from '~/ai/chat/session/session-schema'
+import type { ChatSessionFilePayload } from '~/migrations/versioned-types'
 import {
 	readLocalText,
 	removeLocalPath,
 	writeLocalTextAtomic,
 } from '~/utils/local-vault-io'
 
-/**
- * Chat sessions are persisted as individual JSON files inside the vault (next
- * to the other plugin-managed agent config), so they are grep-able, cross-device
- * syncable via the existing sync module, and resilient to meta/index loss.
- *
- * Layout:
- *   .agents/nutstore-sync/
- *     chat-meta.json          # lightweight index: order + active + cached titles
- *     sessions/<id>.json      # one whole ChatSession snapshot per file
- *
- * The title is embedded in EACH session file as well as cached in chat-meta.json
- * so a deleted or corrupted meta file never destroys the session titles.
- */
 export const CHAT_ROOT_DIR = '.agents/nutstore-sync'
-export const CHAT_SESSIONS_DIR = `${CHAT_ROOT_DIR}/sessions`
-export const CHAT_META_FILENAME = 'chat-meta.json'
+export const CHAT_SESSIONS_DIR = `${CHAT_ROOT_DIR}/sessions/v2`
 
-export interface ChatSessionFilePayload {
-	/** Whole session snapshot (blobs already base64url-encoded). */
-	session: PersistedChatSession
-	/** Human title stored alongside the snapshot; source of truth per file. */
-	title?: string
+export function getChatSessionPath(id: string) {
+	return sessionPath(id, `${CHAT_SESSIONS_DIR}/${sha256(id)[0]}`)
 }
 
-export interface ChatMetaSessionInfo {
-	title: string
-	createdAt: number
-	updatedAt: number
-	appId?: string
-}
-
-export interface ChatMetaFile {
-	activeSessionId?: string
-	orderedSessionIds: string[]
-	/**
-	 * Cached per-session index data so the list renders without loading files.
-	 * Backed up by the embedded title inside each session file, so a lost or
-	 * corrupted meta file can always be rebuilt from the session files.
-	 */
-	sessions: Record<string, ChatMetaSessionInfo>
+export function getChatSessionId(path: string) {
+	const prefix = `${CHAT_SESSIONS_DIR}/`
+	if (!path.startsWith(prefix)) return
+	const [bucket, name, ...extra] = path.slice(prefix.length).split('/')
+	const id = name && sessionIdFromFilename(name)
+	if (id && !extra.length && sha256(id)[0] === bucket) return id
 }
 
 export class SessionFileCorruptError extends Error {
@@ -55,34 +37,45 @@ export class SessionFileCorruptError extends Error {
 	}
 }
 
-export function getChatSessionPath(id: string) {
-	return normalizePath(`${CHAT_SESSIONS_DIR}/${id}.json`)
+function validSessionId(id: string) {
+	return id !== '' && id !== '.' && id !== '..' && !/[/\\]/.test(id)
 }
 
-export function getChatMetaPath() {
-	return normalizePath(`${CHAT_ROOT_DIR}/${CHAT_META_FILENAME}`)
+function sessionIdFromFilename(name: string) {
+	if (!name.endsWith('.json')) return
+	const id = name.slice(0, -5)
+	if (validSessionId(id)) return id
 }
 
-export function isChatMetaFile(value: unknown): value is ChatMetaFile {
-	return (
-		!!value &&
-		typeof value === 'object' &&
-		Array.isArray((value as ChatMetaFile).orderedSessionIds) &&
-		typeof (value as ChatMetaFile).sessions === 'object' &&
-		(value as ChatMetaFile).sessions !== null
-	)
+function sessionPath(id: string, directory: string) {
+	if (!validSessionId(id)) throw new Error('Invalid session identity')
+	return normalizePath(`${directory}/${id}.json`)
 }
 
-/**
- * Session snapshots stay compact because every save rewrites the whole file;
- * the small meta index keeps its indentation for readable diffs.
- */
-function stringifyJsonFile(value: unknown, pretty = false) {
-	return `${JSON.stringify(value, null, pretty ? 2 : undefined)}\n`
+function parseChatFile(content: string): unknown {
+	let parsed: unknown
+	try {
+		parsed = JSON.parse(content)
+	} catch {
+		return undefined
+	}
+	const futureVersion = getUnsupportedChatSessionSchemaVersion(parsed)
+	if (futureVersion !== undefined)
+		throw new UnsupportedChatSchemaVersionError(futureVersion, 'session')
+	return parsed
 }
 
 export class SessionsFileBackend {
-	constructor(private app: Pick<App, 'vault' | 'fileManager'>) {}
+	constructor(
+		readonly app: Pick<App, 'vault' | 'fileManager'>,
+		private readonly flatDirectory?: string,
+	) {}
+
+	private pathFor(id: string) {
+		return this.flatDirectory
+			? sessionPath(id, this.flatDirectory)
+			: getChatSessionPath(id)
+	}
 
 	private get vault() {
 		return this.app.vault
@@ -92,28 +85,44 @@ export class SessionsFileBackend {
 		return this.vault.adapter
 	}
 
-	private async ensureSessionsDir() {
+	private async prepareWrite(filePath: string) {
+		let existing: string
 		try {
-			await this.adapter.mkdir(CHAT_SESSIONS_DIR)
-		} catch {
-			/* directory already exists */
+			existing = await readLocalText(this.vault, filePath)
+		} catch (error) {
+			if (await this.adapter.exists(filePath)) throw error
+			await mkdirsVault(this.vault, dirname(filePath))
+			return
 		}
+		parseChatFile(existing)
 	}
 
 	async writeSessionFile(id: string, payload: ChatSessionFilePayload) {
-		await this.ensureSessionsDir()
+		if (payload.session.id !== id) throw new Error('Session ID mismatch')
+		const filePath = this.pathFor(id)
+		await this.prepareWrite(filePath)
 		await writeLocalTextAtomic(
 			this.vault,
-			getChatSessionPath(id),
-			stringifyJsonFile(payload),
+			filePath,
+			`${JSON.stringify(payload)}\n`,
 		)
 	}
 
+	async hasSessionFile(id: string) {
+		return this.adapter.exists(this.pathFor(id))
+	}
+
 	async readSessionFile(id: string): Promise<ChatSessionFilePayload> {
-		const filePath = getChatSessionPath(id)
-		let content: string
+		const payload = await this.readSessionEnvelope(id)
+		if (!isPersistedChatSession(payload.session) || payload.session.id !== id)
+			throw new SessionFileCorruptError(this.pathFor(id))
+		return { session: payload.session, title: payload.title }
+	}
+
+	async readSessionText(id: string) {
+		const filePath = this.pathFor(id)
 		try {
-			content = await readLocalText(this.vault, filePath)
+			return await readLocalText(this.vault, filePath)
 		} catch {
 			const exists = await this.adapter.exists(filePath)
 			if (!exists) {
@@ -121,71 +130,64 @@ export class SessionsFileBackend {
 			}
 			throw new SessionFileCorruptError(filePath)
 		}
-		let parsed: unknown
-		try {
-			parsed = JSON.parse(content)
-		} catch {
-			throw new SessionFileCorruptError(filePath)
-		}
-		if (!parsed || typeof parsed !== 'object') {
-			throw new SessionFileCorruptError(filePath)
-		}
-		const record = parsed as { session?: unknown; title?: unknown }
-		if (!record.session || typeof record.session !== 'object') {
-			throw new SessionFileCorruptError(filePath)
+	}
+
+	// The migration reader also accepts fragment sessions without schemaVersion.
+	async readSessionEnvelope(id: string) {
+		const content = await this.readSessionText(id)
+		const record = parseChatFile(content)
+		if (
+			!record ||
+			typeof record !== 'object' ||
+			!('session' in record) ||
+			!record.session ||
+			typeof record.session !== 'object'
+		) {
+			throw new SessionFileCorruptError(this.pathFor(id))
 		}
 		return {
-			session: record.session as PersistedChatSession,
-			title: typeof record.title === 'string' ? record.title : undefined,
+			content,
+			session: record.session,
+			title:
+				'title' in record && typeof record.title === 'string'
+					? record.title
+					: undefined,
 		}
 	}
 
 	async deleteSessionFile(id: string) {
-		if (!id || id === '.' || id === '..' || /[/\\]/.test(id))
-			throw new Error('Invalid session identity')
-		await removeLocalPath(this.app, getChatSessionPath(id))
+		await removeLocalPath(this.app, this.pathFor(id))
 	}
 
-	async listSessionIds(): Promise<string[]> {
-		let files: string[]
+	async listSessionIds(signal?: AbortSignal): Promise<string[]> {
+		const root = this.flatDirectory ?? CHAT_SESSIONS_DIR
+		let listing: Awaited<ReturnType<App['vault']['adapter']['list']>>
 		try {
-			files = (await this.adapter.list(CHAT_SESSIONS_DIR)).files
-		} catch {
+			listing = await this.adapter.list(root)
+		} catch (error) {
+			if (await this.adapter.exists(root)) throw error
 			return []
 		}
-		return files
-			.map((path) => normalizePath(path).split('/').pop() ?? '')
-			.filter((name) => name.endsWith('.json'))
-			.map((name) => name.slice(0, -'.json'.length))
-			.filter((id) => id.length > 0)
-	}
-
-	async hasAnySessionFiles(): Promise<boolean> {
-		return (await this.listSessionIds()).length > 0
-	}
-
-	async writeMetaFile(meta: ChatMetaFile) {
-		await this.ensureSessionsDir()
-		await writeLocalTextAtomic(
-			this.vault,
-			getChatMetaPath(),
-			stringifyJsonFile(meta, true),
+		if (this.flatDirectory)
+			return listing.files.flatMap((path) => {
+				const id = sessionIdFromFilename(path.slice(root.length + 1))
+				return id ? [id] : []
+			})
+		const buckets = listing.folders.filter((path) =>
+			/^[0-9a-f]$/.test(path.slice(root.length + 1)),
 		)
-	}
-
-	async readMetaFile(): Promise<ChatMetaFile | null> {
-		const filePath = getChatMetaPath()
-		let content: string
-		try {
-			content = await readLocalText(this.vault, filePath)
-		} catch {
-			return null
-		}
-		try {
-			const parsed = JSON.parse(content)
-			return isChatMetaFile(parsed) ? parsed : null
-		} catch {
-			return null
-		}
+		const ids: string[] = []
+		await runAsyncPool(
+			buckets,
+			(path) => this.adapter.list(path),
+			({ files: entries }) => {
+				for (const path of entries) {
+					const id = getChatSessionId(path)
+					if (id) ids.push(id)
+				}
+			},
+			{ concurrency: 4, signal },
+		)
+		return ids
 	}
 }

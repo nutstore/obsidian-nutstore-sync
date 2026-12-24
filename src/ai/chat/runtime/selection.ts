@@ -1,4 +1,6 @@
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
+import type { AiModelSettings } from '~/settings/types'
 import { Notice } from 'obsidian'
 import {
 	getFirstModel,
@@ -6,217 +8,97 @@ import {
 	getProviderById,
 	listProviders,
 	resolveInitialSelection,
+	sanitizeDefaultSelections,
 } from '~/ai/catalog/config'
 import { assertProviderUsable } from '~/ai/core/runtime'
-import type { AIProviderConfig } from '~/ai/core/types'
 import type { ChatState } from '~/ai/chat/runtime/chat-state'
 import i18n from '~/i18n'
 import logger from '~/utils/logger'
-import type { NutstoreSettings } from '~/settings'
 
 export class Selection {
+	private pending?: { providerId: string; modelId?: string }
+
 	constructor(
-		private getSettings: () => NutstoreSettings['ai'],
+		private getSettings: () => AiModelSettings,
 		private state: ChatState,
 		private notify: () => void,
 		private persistSession: (session: ChatSession) => Promise<void>,
 	) {}
 
-	getLoadedActiveSession() {
-		return this.state.activeSessionId
-			? this.state.loadedSessions.get(this.state.activeSessionId)
-			: undefined
-	}
-
 	selectProvider(providerId: string) {
-		const session = this.getLoadedActiveSession()
-		if (!session) {
-			if (!providerId) {
-				this.state.pendingProviderId = undefined
-				this.state.pendingModelId = undefined
-				this.notify()
-				return
-			}
-
-			const provider = getProviderById(this.getSettings().providers, providerId)
-			if (!provider) {
-				return
-			}
-
-			this.state.pendingProviderId = provider.id
-			this.state.pendingModelId = getFirstModel(provider)?.id
-			this.notify()
-			return
-		}
-
-		if (!providerId) {
-			session.model = undefined
-			void this.persistSession(session)
-			this.notify()
-			return
-		}
-
 		const provider = getProviderById(this.getSettings().providers, providerId)
-		if (!provider) {
-			return
-		}
-
-		const firstModelId = getFirstModel(provider)?.id
-		session.model = firstModelId
-			? { providerId: provider.id, modelId: firstModelId }
-			: undefined
-		void this.persistSession(session)
-		this.notify()
+		if (providerId && !provider) return
+		this.setSelection(provider, getFirstModel(provider)?.id)
 	}
 
 	selectModel(modelId: string) {
-		const session = this.getLoadedActiveSession()
-		if (!session) {
-			if (!modelId) {
-				this.state.pendingModelId = undefined
-				this.notify()
-				return
-			}
-
-			const provider = getProviderById(
-				this.getSettings().providers,
-				this.state.pendingProviderId,
-			)
-			const model = getModelById(provider, modelId)
-			if (!model) {
-				return
-			}
-
-			this.state.pendingModelId = model.id
-			this.notify()
-			return
-		}
-
-		if (!modelId) {
-			session.model = undefined
-			void this.persistSession(session)
-			this.notify()
-			return
-		}
-
+		const session = this.state.loadedActiveSession
 		const provider = getProviderById(
 			this.getSettings().providers,
-			session.model?.providerId,
+			session
+				? session.model?.providerId
+				: this.getEmptyStateSelection().providerId,
 		)
 		const model = getModelById(provider, modelId)
-		if (!model || !provider) {
-			return
-		}
+		if (modelId && !model) return
+		this.setSelection(provider, model?.id)
+	}
 
-		session.model = { providerId: provider.id, modelId: model.id }
-		void this.persistSession(session)
+	private setSelection(
+		provider: AIProviderConfig | undefined,
+		modelId: string | undefined,
+	) {
+		const session = this.state.loadedActiveSession
+		if (session) {
+			session.model =
+				provider && modelId ? { providerId: provider.id, modelId } : undefined
+			void this.persistSession(session)
+		} else {
+			this.pending = provider ? { providerId: provider.id, modelId } : undefined
+		}
 		this.notify()
 	}
 
 	sanitizeSessionSelection(session: ChatSession) {
+		const { providers, defaultModel } = this.getSettings()
 		if (!session.model) {
-			if (this.sessionHasMessages(session)) {
-				return false
-			}
-
-			const fallbackSelection = resolveInitialSelection(
-				this.getSettings().providers,
-				this.getSettings().defaultModel,
-			)
-			const fallbackProvider = getProviderById(
-				this.getSettings().providers,
-				fallbackSelection.providerId,
-			)
-			const fallbackModel = getModelById(
-				fallbackProvider,
-				fallbackSelection.modelId,
-			)
-			if (!fallbackProvider || !fallbackModel) {
-				return false
-			}
-
-			session.model = {
-				providerId: fallbackProvider.id,
-				modelId: fallbackModel.id,
-			}
+			if (session.subagents.master.timeline.length > 0) return false
+			const fallback = sanitizeDefaultSelections(providers, defaultModel)
+			if (!fallback) return false
+			session.model = fallback
 			return true
 		}
 
-		const provider = getProviderById(
-			this.getSettings().providers,
-			session.model?.providerId,
-		)
-		if (!provider) {
-			const fallbackProvider = listProviders(this.getSettings().providers).find(
-				(candidate) => getFirstModel(candidate),
-			)
-			const fallbackModel = getFirstModel(fallbackProvider)
-			session.model =
-				fallbackProvider && fallbackModel
-					? { providerId: fallbackProvider.id, modelId: fallbackModel.id }
-					: undefined
-			return true
-		}
+		const provider = getProviderById(providers, session.model.providerId)
+		if (provider && getModelById(provider, session.model.modelId)) return false
 
-		const nextModelId =
-			getModelById(provider, session.model?.modelId)?.id ||
-			getFirstModel(provider)?.id
-		const nextModel = nextModelId
-			? { providerId: provider.id, modelId: nextModelId }
-			: undefined
-		const changed =
-			session.model?.providerId !== provider.id ||
-			session.model?.modelId !== nextModelId
-		session.model = nextModel
-		return changed
-	}
-
-	sessionHasMessages(session: ChatSession) {
-		return session.subagents.master.timeline.length > 0
-	}
-
-	getInitialSelectionForNewSession() {
-		const emptyStateSelection = this.getEmptyStateSelection()
-		return {
-			providerId: emptyStateSelection.providerId,
-			modelId: emptyStateSelection.modelId,
-		}
+		const fallback =
+			provider ??
+			listProviders(providers).find((candidate) => getFirstModel(candidate))
+		const model = getFirstModel(fallback)
+		session.model =
+			fallback && model
+				? { providerId: fallback.id, modelId: model.id }
+				: undefined
+		return true
 	}
 
 	getEmptyStateSelection() {
-		const defaults = resolveInitialSelection(
-			this.getSettings().providers,
-			this.getSettings().defaultModel,
-		)
-		const provider =
-			getProviderById(
-				this.getSettings().providers,
-				this.state.pendingProviderId,
-			) || getProviderById(this.getSettings().providers, defaults.providerId)
-		const model =
-			getModelById(provider, this.state.pendingModelId) ||
-			getModelById(provider, defaults.modelId) ||
-			getFirstModel(provider)
+		const { providers, defaultModel } = this.getSettings()
+		const provider = getProviderById(providers, this.pending?.providerId)
+		if (!provider) return resolveInitialSelection(providers, defaultModel)
 
-		return {
-			providerId: provider?.id,
-			modelId: model?.id,
-		}
+		const model =
+			getModelById(provider, this.pending?.modelId) ??
+			(defaultModel?.providerId === provider.id
+				? getModelById(provider, defaultModel.modelId)
+				: undefined) ??
+			getFirstModel(provider)
+		return { providerId: provider.id, modelId: model?.id }
 	}
 
-	syncPendingSelectionWithSettings() {
-		const defaults = resolveInitialSelection(
-			this.getSettings().providers,
-			this.getSettings().defaultModel,
-		)
-		const provider = getProviderById(
-			this.getSettings().providers,
-			defaults.providerId,
-		)
-		const model =
-			getModelById(provider, defaults.modelId) || getFirstModel(provider)
-		this.state.pendingProviderId = provider?.id
-		this.state.pendingModelId = model?.id
+	resetPendingSelection() {
+		this.pending = undefined
 	}
 
 	validateSessionSelection(session: ChatSession) {

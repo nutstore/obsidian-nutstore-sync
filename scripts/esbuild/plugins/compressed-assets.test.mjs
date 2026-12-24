@@ -100,6 +100,52 @@ describe('compressed assets', () => {
 		expect(result.outputFiles[0].text).not.toContain('atob')
 	})
 
+	it.each([true, false])(
+		'parses lazy JSON only on first access in production=%s',
+		async (prod) => {
+			const { dir, options } = await fixture(
+				`
+				import loadLazy from './data.json?lazy';
+				import loadAgain from './data.json?lazy';
+				export { loadLazy, loadAgain };
+				export const sameLoader = loadLazy === loadAgain;
+			`,
+				prod,
+			)
+			const value = {
+				title: { text },
+				list: [false, 0, '中性条目 🌿'],
+			}
+			await writeFile(path.join(dir, 'data.json'), JSON.stringify(value))
+			const result = await build(options)
+			const parseCalls = []
+			const originalParse = JSON.parse
+			const sandbox = {
+				exports: {},
+				Uint8Array,
+				Uint16Array,
+				Int32Array,
+				JSON: {
+					parse(source) {
+						parseCalls.push(source)
+						return originalParse(source)
+					},
+				},
+			}
+			vm.runInNewContext(result.outputFiles[0].text, sandbox)
+			expect(parseCalls).toHaveLength(0)
+			expect(sandbox.assets.sameLoader).toBe(true)
+			const first = sandbox.assets.loadLazy()
+			expect(first).toEqual(value)
+			expect(sandbox.assets.loadLazy()).toBe(first)
+			expect(parseCalls).toHaveLength(1)
+			if (prod)
+				expect(result.outputFiles[0].contents.length).toBeLessThan(
+					text.length + 128,
+				)
+		},
+	)
+
 	it('reloads changed assets and rejects malformed JSON', async () => {
 		const { dir, options } = await fixture(
 			`import data from './data.json'; export default data;`,
@@ -121,5 +167,13 @@ describe('compressed assets', () => {
 		} finally {
 			await builder.dispose()
 		}
+	})
+
+	it('rejects malformed lazy JSON at build time', async () => {
+		const { dir, options } = await fixture(
+			`import loadLazy from './broken.json?lazy'; export default loadLazy;`,
+		)
+		await writeFile(path.join(dir, 'broken.json'), '{"title": ,}')
+		await expect(build(options)).rejects.toThrow()
 	})
 })

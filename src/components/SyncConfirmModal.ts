@@ -8,10 +8,12 @@ import {
 	getSyncPolicyI18nKey,
 	getSyncPolicyNameI18nKey,
 	SyncPolicy,
-	type NutstoreLocalSettings,
-	type NutstoreSettings,
-	type SyncSelection,
 } from '../settings'
+import type {
+	NutstoreLocalSettings,
+	NutstoreSettings,
+	SyncSelection,
+} from '~/settings/types'
 import { renderSyncPolicyRules } from './sync-policy-rules'
 
 export default class SyncConfirmModal extends Modal {
@@ -37,25 +39,31 @@ export default class SyncConfirmModal extends Modal {
 		const { contentEl } = this
 		addClassTokens(this.modalEl, ':uno: sync-confirm-modal')
 		addClassTokens(contentEl, ':uno: sync-confirm-modal__content')
-		const body = contentEl.createDiv({ cls: 'sync-confirm-modal__body' })
+		const body = contentEl.createDiv({
+			cls: ':uno: sync-confirm-modal__body flex-auto min-h-0 px-6 pt-2 pb-4.5 overflow-y-auto overscroll-contain',
+		})
 		body.createEl('p', {
-			cls: 'sync-confirm-modal__remote',
+			cls: ':uno: sync-confirm-modal__remote mt-0 mb-4 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] break-words',
 			text: i18n.t('sync.confirmModal.remoteDir', {
 				dir: this.settings.remoteDir,
 			}),
 		})
-		const options = body.createDiv({ cls: 'sync-confirm-modal__options' })
-		const controls = options.createDiv({ cls: 'sync-confirm-modal__controls' })
+		const options = body.createDiv({
+			cls: ':uno: sync-confirm-modal__options grid grid-cols-2 gap-x-6 gap-y-4',
+		})
+		const controls = options.createDiv({ cls: ':uno: min-w-0' })
 		const policies = controls.createEl('fieldset', {
-			cls: 'sync-confirm-modal__policies',
+			cls: ':uno: min-w-0 m-0 p-0 border-0',
 		})
 		policies.createEl('legend', {
+			cls: ':uno: m-0 mb-1.75 p-0 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] font-semibold',
 			text: i18n.t('sync.confirmModal.policyTitle'),
 		})
 		const conflicts = controls.createEl('fieldset', {
-			cls: 'sync-confirm-modal__conflicts',
+			cls: ':uno: sync-confirm-modal__conflicts min-w-0 m-0 mt-4 p-0 border-0',
 		})
 		conflicts.createEl('legend', {
+			cls: ':uno: m-0 mb-1.75 p-0 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] font-semibold',
 			text: i18n.t('sync.confirmModal.conflictTitle'),
 		})
 
@@ -90,40 +98,56 @@ export default class SyncConfirmModal extends Modal {
 			})
 		}
 		const conflictNote = conflicts.createEl('p', {
-			cls: 'sync-confirm-modal__hint',
+			cls: ':uno: min-h-[4.5em] mt-1.75 mx-2 mb-0 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.5]',
 			attr: { 'aria-live': 'polite' },
 		})
 		const rules = options.createEl('section', {
-			cls: 'sync-confirm-modal__rules',
+			cls: ':uno: sync-confirm-modal__rules flex flex-col min-w-0 min-h-0 pl-[23px] border-l border-l-solid border-[var(--background-modifier-border)]',
 			attr: { 'aria-live': 'polite' },
 		})
 		rules.createEl('h3', {
-			cls: 'sync-confirm-modal__rules-title',
+			cls: ':uno: shrink-0 m-0 mb-1.75 text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] font-semibold',
 			text: i18n.t('sync.confirmModal.rulesTitle'),
 		})
 		const ruleContent = rules.createDiv({
-			cls: 'sync-confirm-modal__rule-scroll',
+			cls: ':uno: sync-confirm-modal__rule-scroll flex-auto min-h-0 overflow-y-auto overscroll-contain pr-1',
 		})
-		const basis = body.createDiv({ cls: 'sync-confirm-modal__basis' })
-		const comparison = basis.createEl('p')
+		const basis = body.createDiv({
+			cls: ':uno: mt-3 pt-2.75 border-t border-t-solid border-[var(--background-modifier-border)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)]',
+		})
+		const comparison = basis.createEl('p', { cls: ':uno: m-0 mb-1.25' })
 		comparison.createEl('strong', {
+			cls: ':uno: mr-2 text-[var(--text-normal)] font-medium',
 			text: i18n.t('sync.confirmModal.basisTitle'),
 		})
 		comparison.createSpan({ text: i18n.t('sync.confirmModal.policyBasis') })
 		basis.createEl('p', {
+			cls: ':uno: m-0 mb-1.25',
 			text: i18n.t('sync.confirmModal.policyRecordNote'),
 		})
-		const notice = body.createDiv({ cls: 'sync-confirm-modal__notice' })
-		const noticeIcon = notice.createSpan({ attr: { 'aria-hidden': 'true' } })
+		const notice = body.createDiv({
+			cls: ':uno: flex items-start gap-1.75 mt-2.5 text-[var(--text-warning)] text-size-[var(--font-ui-smaller)]',
+		})
+		const noticeIcon = notice.createSpan({
+			cls: ':uno: shrink-0 mt-0.5 leading-none [&_svg]:size-4',
+			attr: { 'aria-hidden': 'true' },
+		})
 		setIcon(noticeIcon, 'triangle-alert')
-		notice.createEl('p', { text: i18n.t('sync.confirmModal.message') })
+		notice.createEl('p', {
+			cls: ':uno: m-0',
+			text: i18n.t('sync.confirmModal.message'),
+		})
 
-		const footer = contentEl.createDiv({ cls: 'sync-confirm-modal__footer' })
+		const footer = contentEl.createDiv({
+			cls: ':uno: sync-confirm-modal__footer flex shrink-0 items-center justify-between flex-wrap gap-3 px-6 py-3 border-t border-t-solid border-[var(--background-modifier-border)] bg-[var(--background-secondary)]',
+		})
 		footer.createSpan({
-			cls: 'sync-confirm-modal__scope',
+			cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-smaller)]',
 			text: i18n.t('sync.confirmModal.scope'),
 		})
-		const actions = footer.createDiv({ cls: 'sync-confirm-modal__actions' })
+		const actions = footer.createDiv({
+			cls: ':uno: sync-confirm-modal__actions flex flex-wrap justify-end gap-2 ml-auto',
+		})
 		new ButtonComponent(actions)
 			.setButtonText(i18n.t('sync.confirmModal.cancel'))
 			.onClick(() => this.close())
@@ -133,6 +157,14 @@ export default class SyncConfirmModal extends Modal {
 		})
 		const update = () => {
 			const { syncPolicy, conflictStrategy } = this.#syncSelection
+			for (const choice of contentEl.querySelectorAll<HTMLElement>(
+				'.sync-confirm-modal__choice',
+			)) {
+				choice.classList.toggle(
+					'sync-confirm-modal__choice--selected',
+					choice.querySelector('input')?.checked === true,
+				)
+			}
 			const isTwoWay = syncPolicy === SyncPolicy.TwoWay
 			// Reserve the same space so directions, rules and actions never move.
 			conflicts.classList.toggle(
@@ -143,8 +175,7 @@ export default class SyncConfirmModal extends Modal {
 			conflicts.disabled = !isTwoWay
 			conflictNote.setText(
 				i18n.t(
-					conflictStrategy === ConflictStrategy.NoConflictMerge ||
-						conflictStrategy === ConflictStrategy.Diff3
+					conflictStrategy === ConflictStrategy.NSConflict
 						? 'sync.confirmModal.mergeFilesOnly'
 						: 'sync.confirmModal.priorityFilesOnly',
 				),
@@ -166,15 +197,16 @@ export default class SyncConfirmModal extends Modal {
 		checked: boolean,
 	) {
 		const label = container.createEl('label', {
-			cls: 'sync-confirm-modal__choice',
+			cls: ':uno: sync-confirm-modal__choice flex items-center gap-2.25 min-h-8 my-px px-2 py-1 border border-solid border-transparent rounded-[var(--radius-s)] leading-[1.5] hover:bg-[var(--background-modifier-hover)]',
 		})
 		const radio = label.createEl('input', {
+			cls: ':uno: shrink-0 m-0',
 			type: 'radio',
 			value,
 			attr: { name: `${this.optionGroup}-${group}` },
 		})
 		radio.checked = checked
-		label.createSpan({ text })
+		label.createSpan({ cls: ':uno: min-w-0 break-words', text })
 		return radio
 	}
 

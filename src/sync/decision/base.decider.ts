@@ -1,7 +1,10 @@
+import { Platform } from 'obsidian'
+import { NutstoreFileSystem } from '~/fs/nutstore'
+import { getMaxHashBytes } from '~/model/stat.model'
+import { SyncRecord } from '~/sync/record'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
-import { blobStore } from '~/storage/blob'
-import { SyncRecord } from '~/storage/sync-record'
 import { existsLocalPath, readLocalBinary } from '~/utils/local-vault-io'
+import { sha256Hex } from '~/utils/sha256'
 import { MaybePromise } from '~/utils/types'
 import { NutstoreSync } from '..'
 import CleanRecordTask from '../tasks/clean-record.task'
@@ -9,6 +12,7 @@ import ConflictResolveTask from '../tasks/conflict-resolve.task'
 import FilenameErrorTask from '../tasks/filename-error.task'
 import MkdirLocalTask from '../tasks/mkdir-local.task'
 import MkdirRemoteTask from '../tasks/mkdir-remote.task'
+import MoveRemoteTask from '../tasks/move-remote.task'
 import NoopTask from '../tasks/noop.task'
 import PullTask from '../tasks/pull.task'
 import PushTask from '../tasks/push.task'
@@ -18,6 +22,7 @@ import SkippedTask from '../tasks/skipped.task'
 import { BaseTask } from '../tasks/task.interface'
 import {
 	ConflictTaskOptions,
+	MoveRemoteTaskOptionsInput,
 	PullTaskOptions,
 	SkippedTaskOptions,
 	SyncDecisionInput,
@@ -42,10 +47,28 @@ export default abstract class BaseSyncDecider {
 		const syncRecordStorage = this.getSyncRecordStorage()
 		const [syncRecords, remoteStats] = await Promise.all([
 			syncRecordStorage.getRecords(),
-			this.sync.remoteFs.walk(),
+			this.sync.remoteRootExists === false ? [] : this.sync.remoteFs.walk(),
 		])
 
 		const scope = this.sync.scope
+		if (this.sync.remoteFs instanceof NutstoreFileSystem) {
+			this.sync.remoteFs.scanned.clear()
+			for (const { stat } of remoteStats)
+				this.sync.remoteFs.scanned.set(stat.path, stat)
+			for (const issue of this.sync.remoteFs.issues) {
+				if (scope.matchesRules(issue.path, issue.operation === 'list')) {
+					scope.report(issue)
+					this.sync.logger.warn(
+						'Remote subtree unavailable:',
+						issue.path,
+						issue.operation,
+						issue.cause,
+					)
+				} else {
+					scope.protect(issue.path)
+				}
+			}
+		}
 		scope.observe(this.localStats)
 		scope.observe(remoteStats)
 
@@ -62,8 +85,16 @@ export default abstract class BaseSyncDecider {
 				new PullTask({ ...commonTaskOptions, ...options }),
 			createPushTask: (options: TaskOptions) =>
 				new PushTask({ ...commonTaskOptions, ...options }),
+			createMoveRemoteTask: (options: MoveRemoteTaskOptionsInput) =>
+				new MoveRemoteTask({ ...commonTaskOptions, ...options }),
 			createConflictResolveTask: (options: ConflictTaskOptions) =>
-				new ConflictResolveTask({ ...commonTaskOptions, ...options }),
+				new ConflictResolveTask({
+					...commonTaskOptions,
+					...options,
+					allowsCopyPath: (path) =>
+						scope.allows(path, { subtree: true }) &&
+						(options.allowsCopyPath?.(path) ?? true),
+				}),
 			createNoopTask: (options: TaskOptions) =>
 				new NoopTask({ ...commonTaskOptions, ...options }),
 			createRemoveLocalTask: (options: TaskOptions) =>
@@ -90,48 +121,59 @@ export default abstract class BaseSyncDecider {
 			filePath: string,
 			baseContent: ArrayBuffer,
 		): Promise<boolean> => {
-			const exists = await existsLocalPath(this.vault, filePath)
-			if (!exists) return false
+			if (!(await existsLocalPath(this.vault, filePath))) return false
 			const currentContent = await readLocalBinary(this.vault, filePath)
 			return arrayBufferEquals(baseContent, currentContent)
 		}
 
 		const getBaseContent = async (key: string): Promise<ArrayBuffer | null> => {
-			const blob = await blobStore.get(key)
+			const blob = await syncRecordStorage.storage.getBase(key)
 			if (!blob) return null
 			return await blob.arrayBuffer()
+		}
+
+		const getLocalContentHash = async (
+			filePath: string,
+			size: number,
+		): Promise<string | null> => {
+			if (size > getMaxHashBytes(Platform.isMobile)) {
+				return null
+			}
+			if (!(await existsLocalPath(this.vault, filePath))) {
+				return null
+			}
+			const content = await readLocalBinary(this.vault, filePath)
+			return await sha256Hex(content)
 		}
 
 		return {
 			logger: this.sync.logger,
 			settings: {
-				skipLargeFiles: this.settings.skipLargeFiles,
+				skipLargeFiles: this.sync.settings.skipLargeFiles,
 				mobileAppDownloadFileChunkSize:
-					this.settings.mobileAppDownloadFileChunkSize,
+					this.sync.settings.mobileAppDownloadFileChunkSize,
 				conflictStrategy: this.sync.conflictStrategy,
-				syncMode: this.settings.syncMode,
 				configDir: this.vault.configDir,
 			},
 			localStats: scope.apply(this.localStats),
 			remoteStats: scope.apply(remoteStats),
 			syncRecords: new Map(
-				[...syncRecords].filter(([path, record]) =>
-					scope.allowsRecord(path, record),
+				[...syncRecords].filter(
+					([path, record]) =>
+						this.sync.remoteRootExists !== false &&
+						scope.allowsRecord(path, record),
 				),
 			),
 			remoteBaseDir: this.remoteBaseDir,
 			getBaseContent,
 			compareFileContent,
+			getLocalContentHash,
 			taskFactory,
 		}
 	}
 
 	get webdav() {
 		return this.sync.webdav
-	}
-
-	get settings() {
-		return this.sync.settings
 	}
 
 	get vault() {

@@ -1,3 +1,4 @@
+import { normalizePath } from 'obsidian'
 import { normalize } from 'path-browserify'
 
 export function stdRemotePath(remotePath: string): `/${string}/` {
@@ -8,4 +9,10 @@ export function stdRemotePath(remotePath: string): `/${string}/` {
 		remotePath = `${remotePath}/`
 	}
 	return normalize(remotePath) as `/${string}/`
+}
+
+/** The remote root is not a configured sync directory. */
+export function getRemoteBaseDir(remoteDir: string): string {
+	const path: string = stdRemotePath(normalizePath(remoteDir.trim()))
+	return path === '/' ? '' : path
 }

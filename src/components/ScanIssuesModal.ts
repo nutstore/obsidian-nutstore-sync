@@ -6,9 +6,16 @@ import {
 	type ScanIssueListController,
 	type ScanIssueRow,
 } from './solid-js'
+import {
+	areTargetsExcluded,
+	executeIgnoreTargets,
+	getScanIssueIgnoreTargets,
+	type SyncFilterRuleController,
+} from './sync-filter-ignore'
 import type { ScanIssue } from '~/sync/scope'
 import { addClassTokens, removeClassTokens } from '~/utils/class-tokens'
 import { describeThrownValue } from '~/utils/error-inspection'
+import { compileFilterRules } from '~/utils/glob-match'
 
 /**
  * Host errors quote the absolute path of the failing item, which the row already
@@ -27,19 +34,11 @@ export function describeScanCause({ path, cause }: ScanIssue): string {
 	return brief || message
 }
 
-const toRow = (issue: ScanIssue): ScanIssueRow => ({
-	path: issue.path,
-	step: i18n.t(`scanIssues.operations.${issue.operation}`),
-	cause: describeScanCause(issue),
-})
+const issueKey = (issue: Pick<ScanIssue, 'operation' | 'path'>) =>
+	`${issue.operation}:${issue.path}`
 
 const formatRows = (rows: readonly ScanIssueRow[]) =>
 	rows.map(({ path, step, cause }) => [path, step, cause].join('\t')).join('\n')
-
-/** Tab-separated `path / step / cause` lines, ready to paste into a note or report. */
-export function formatScanIssues(issues: readonly ScanIssue[]): string {
-	return formatRows(issues.map(toRow))
-}
 
 /**
  * Lists in-scope paths that could not be scanned in the last sync. Rule-excluded
@@ -48,23 +47,54 @@ export function formatScanIssues(issues: readonly ScanIssue[]): string {
  */
 export default class ScanIssuesModal extends Modal {
 	/** Sorted by path: scan order depends on I/O timing, the list should not. */
+	private issues: readonly ScanIssue[]
 	private rows: ScanIssueRow[]
+	private pendingKeys = new Set<string>()
+	private isOpen = false
 	private list?: ScanIssueListController
 	private intro?: HTMLElement
 
-	constructor(app: App, issues: readonly ScanIssue[]) {
-		super(app)
-		this.rows = ScanIssuesModal.toRows(issues)
+	private readonly handleIgnore = (row: ScanIssueRow) => {
+		void this.ignoreRow(row)
 	}
 
-	private static toRows(issues: readonly ScanIssue[]) {
-		return sortBy(issues, [(issue) => issue.path]).map(toRow)
+	constructor(
+		app: App,
+		issues: readonly ScanIssue[],
+		private filterController: SyncFilterRuleController,
+	) {
+		super(app)
+		this.issues = sortBy(issues, [(issue) => issue.path])
+		this.rows = this.buildRows()
+	}
+
+	private buildRows(): ScanIssueRow[] {
+		const compiled = compileFilterRules(this.filterController.getRules())
+		return this.issues.map((issue) => {
+			const key = issueKey(issue)
+			const targets = getScanIssueIgnoreTargets(issue)
+			return {
+				key,
+				path: issue.path,
+				step: i18n.t(`scanIssues.operations.${issue.operation}`),
+				cause: describeScanCause(issue),
+				canIgnore: targets.length > 0,
+				ignored: areTargetsExcluded(targets, compiled),
+				pending: this.pendingKeys.has(key),
+			}
+		})
+	}
+
+	private syncList() {
+		this.rows = this.buildRows()
+		this.list?.update({ items: this.rows, onIgnore: this.handleIgnore })
 	}
 
 	/** Refresh a modal that is still on screen when another sync ends. */
 	update(issues: readonly ScanIssue[]) {
-		this.rows = ScanIssuesModal.toRows(issues)
-		this.list?.update({ items: this.rows })
+		this.issues = sortBy(issues, [(issue) => issue.path])
+		this.pendingKeys.clear()
+		this.syncList()
 		if (this.intro) this.intro.textContent = this.introText()
 	}
 
@@ -73,18 +103,20 @@ export default class ScanIssuesModal extends Modal {
 	}
 
 	onOpen() {
+		this.isOpen = true
 		addClassTokens(this.modalEl, 'scan-issues-modal', 'mod-lg')
 		this.setTitle(i18n.t('scanIssues.title'))
 		const { contentEl } = this
 		contentEl.empty()
 
+		this.rows = this.buildRows()
 		this.intro = contentEl.createEl('p', {
 			cls: 'scan-issues-intro',
 			text: this.introText(),
 		})
 		this.list = mountScanIssueList(
 			contentEl.createDiv({ cls: 'scan-issues-mount' }),
-			{ items: this.rows },
+			{ items: this.rows, onIgnore: this.handleIgnore },
 		)
 
 		new Setting(contentEl)
@@ -102,6 +134,25 @@ export default class ScanIssuesModal extends Modal {
 			)
 	}
 
+	private async ignoreRow(row: ScanIssueRow): Promise<void> {
+		if (row.pending || row.ignored || !row.canIgnore) return
+		const issue = this.issues.find((entry) => issueKey(entry) === row.key)
+		if (!issue) return
+		const targets = getScanIssueIgnoreTargets(issue)
+		if (targets.length === 0) return
+
+		this.pendingKeys.add(row.key)
+		this.syncList()
+		try {
+			await executeIgnoreTargets(this.filterController, targets, issue.path)
+		} finally {
+			this.pendingKeys.delete(row.key)
+			if (this.isOpen) {
+				this.syncList()
+			}
+		}
+	}
+
 	private async copyAll() {
 		try {
 			await navigator.clipboard.writeText(formatRows(this.rows))
@@ -112,6 +163,8 @@ export default class ScanIssuesModal extends Modal {
 	}
 
 	onClose() {
+		this.isOpen = false
+		this.pendingKeys.clear()
 		this.list?.destroy()
 		this.list = undefined
 		this.intro = undefined

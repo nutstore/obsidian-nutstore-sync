@@ -1,0 +1,239 @@
+/* Settings tabs, sync filter rows, connection status, and shared tables. */
+.connection-button.success {
+	background-color: var(--background-modifier-success);
+	color: var(--background-primary);
+	border-color: var(--background-modifier-success);
+}
+
+.connection-button.error {
+	background-color: var(--background-modifier-error);
+	color: var(--background-primary);
+	border-color: var(--background-modifier-error);
+}
+
+.ns-config-dir-warning,
+.ns-filter-rule-conflict {
+	border: 1px solid var(--ns-warning-border);
+	border-radius: var(--radius-s);
+	background: var(--ns-warning-bg);
+}
+
+.ns-config-dir-warning {
+	padding: var(--size-4-2) var(--size-4-3);
+	color: var(--text-warning);
+	font-weight: var(--font-semibold);
+}
+
+.ns-filter-rule-row {
+	flex-wrap: wrap;
+}
+
+/* Small screens: each rule row becomes a deterministic two-line grid —
+   row 1: [toggle] [type] [expr]; row 2: controls group. */
+@media (max-width: 640px) {
+	.ns-filter-rule-row {
+		display: grid;
+		grid-template-columns: auto auto minmax(0, 1fr);
+		padding: var(--size-4-2) var(--size-4-3);
+		border: 1px solid var(--background-modifier-border);
+		border-radius: var(--radius-m);
+		background: var(--background-secondary);
+	}
+
+	.ns-filter-rule-row.ns-filter-rule-conflict {
+		border-color: var(--ns-warning-border);
+		background: color-mix(
+			in srgb,
+			var(--text-warning) 8%,
+			var(--background-secondary)
+		);
+	}
+
+	.ns-filter-rule-row .ns-filter-controls {
+		grid-column: 1 / -1;
+	}
+}
+
+.settings-helper-badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0.2rem 0.55rem;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 999px;
+	background: var(--background-secondary);
+	color: var(--text-muted);
+	font-size: 1em;
+	line-height: 1.2;
+	transition:
+		border-color 120ms ease,
+		background-color 120ms ease,
+		color 120ms ease;
+}
+
+.settings-helper-badge:is(:hover, :focus) {
+	text-decoration: none;
+}
+
+.settings-helper-badge:hover {
+	border-color: var(--interactive-accent);
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.task-list-table {
+	width: 100%;
+	border-collapse: collapse;
+	margin: 1em 0;
+}
+
+.task-list-table :is(th, td) {
+	padding: 8px;
+	border: 1px solid var(--background-modifier-border);
+	word-break: keep-all;
+	text-align: left;
+}
+
+.task-list-table th {
+	background-color: var(--background-secondary);
+	font-weight: var(--font-semibold);
+}
+
+.task-list-table tr:hover {
+	background-color: var(--background-modifier-hover);
+}
+
+.setting-required .setting-item-name::after {
+	content: ' *';
+	color: var(--text-error);
+}
+
+.setting-optional .setting-item-name::after {
+	content: ' (optional)';
+	color: var(--text-muted);
+	font-size: 0.85em;
+	font-weight: normal;
+}
+
+.setting-group.ns-settings-nav {
+	margin-block: 0;
+}
+
+.setting-group.ns-settings-nav > .setting-items {
+	display: none;
+}
+
+/* Tabs supply the first section's gap. Native group spacing also matches
+   hidden preceding groups and would otherwise shift AI and troubleshooting. */
+.setting-group.ns-settings-section.ns-settings-first-section {
+	margin-top: 0;
+}
+
+.ns-settings-tabs {
+	--ns-settings-tab-height: max(var(--input-height), 36px);
+	--ns-settings-tab-curve: var(--size-4-2);
+	display: flex;
+	align-items: flex-end;
+	gap: var(--ns-settings-tab-curve);
+	overflow-x: auto;
+	padding-top: var(--size-4-1);
+	margin-bottom: var(--size-4-4);
+	box-shadow: inset 0 -1px var(--background-modifier-border);
+}
+
+.ns-settings-tabs > button.ns-settings-tab {
+	position: relative;
+	appearance: none;
+	box-sizing: border-box;
+	flex: 0 0 auto;
+	min-height: calc(var(--ns-settings-tab-height) + var(--size-4-1));
+	height: auto;
+	padding: var(--size-4-2) var(--size-4-5);
+	white-space: nowrap;
+	border: 1px solid transparent;
+	border-bottom-color: var(--background-modifier-border);
+	border-radius: var(--radius-m) var(--radius-m) 0 0;
+	background: transparent;
+	box-shadow: none;
+	overflow: visible;
+	color: var(--tab-text-color, var(--text-muted));
+	font-size: var(--font-ui-small);
+	font-weight: var(--tab-font-weight, var(--font-normal));
+	cursor: var(--cursor);
+	transition:
+		background-color 220ms ease,
+		border-color 220ms ease,
+		color 220ms ease;
+}
+
+.ns-settings-tabs > button.ns-settings-tab:not(.is-active):hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.ns-settings-tabs > button.ns-settings-tab:focus-visible {
+	outline: 2px solid var(--background-modifier-border-focus);
+	outline-offset: -3px;
+}
+
+.ns-settings-tabs > button.ns-settings-tab.is-active {
+	z-index: 1;
+	border-color: var(--background-modifier-border);
+	border-bottom-color: var(--background-primary);
+	background: var(--background-primary);
+	color: var(--tab-text-color-focused-active, var(--text-normal));
+}
+
+.ns-settings-tabs > button.ns-settings-tab::before,
+.ns-settings-tabs > button.ns-settings-tab::after {
+	--ns-tab-corner: top left;
+	content: '';
+	position: absolute;
+	bottom: -1px;
+	width: calc(var(--ns-settings-tab-curve) + 1px);
+	height: var(--ns-settings-tab-curve);
+	opacity: 0;
+	transform: scale(0.65);
+	pointer-events: none;
+	background: radial-gradient(
+		circle at var(--ns-tab-corner),
+		var(--background-primary) calc(var(--ns-settings-tab-curve) - 1px),
+		var(--background-modifier-border) calc(var(--ns-settings-tab-curve) - 1px),
+		var(--background-modifier-border) var(--ns-settings-tab-curve),
+		var(--background-primary) var(--ns-settings-tab-curve)
+	);
+	transition:
+		opacity 160ms ease,
+		transform 300ms cubic-bezier(0.2, 1.25, 0.35, 1);
+}
+
+.ns-settings-tabs > button.ns-settings-tab::before {
+	left: calc(-1 * var(--ns-settings-tab-curve));
+	transform-origin: top right;
+}
+
+.ns-settings-tabs > button.ns-settings-tab::after {
+	--ns-tab-corner: top right;
+	right: calc(-1 * var(--ns-settings-tab-curve));
+	transform-origin: top left;
+}
+
+.ns-settings-tabs > button.ns-settings-tab.is-active::before,
+.ns-settings-tabs > button.ns-settings-tab.is-active::after {
+	opacity: 1;
+	transform: scale(1);
+}
+
+.ns-settings-tabs > button.ns-settings-tab:first-child::before,
+.ns-settings-tabs > button.ns-settings-tab:last-child::after {
+	display: none;
+}
+
+.ns-settings-tabs.is-mobile {
+	--ns-settings-tab-height: max(var(--input-height), 44px);
+}
+
+.ns-settings-tabs.is-mobile > button.ns-settings-tab {
+	flex: 1 0 auto;
+	padding-inline: var(--size-4-3);
+}

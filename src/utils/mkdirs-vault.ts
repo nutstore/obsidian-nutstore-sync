@@ -5,12 +5,6 @@ import { existsLocalPath, isAdapterPath } from './local-vault-io'
 export async function mkdirsVault(vault: Vault, path: string) {
 	const stack: string[] = []
 	let currentPath = normalize(path)
-	if (currentPath === '/' || currentPath === '.') {
-		return
-	}
-	if (await existsLocalPath(vault, currentPath)) {
-		return
-	}
 	while (
 		currentPath !== '' &&
 		currentPath !== '/' &&
@@ -20,18 +14,16 @@ export async function mkdirsVault(vault: Vault, path: string) {
 		stack.push(currentPath)
 		currentPath = dirname(currentPath)
 	}
-	while (stack.length) {
-		const pop = stack.pop()
-		if (!pop) {
-			continue
-		}
-		if (await existsLocalPath(vault, pop)) {
-			continue
-		}
-		if (isAdapterPath(vault, pop)) {
-			await vault.adapter.mkdir(pop)
-		} else {
-			await vault.createFolder(pop)
+	for (const directory of stack.reverse()) {
+		try {
+			if (isAdapterPath(vault, directory)) {
+				await vault.adapter.mkdir(directory)
+			} else {
+				await vault.createFolder(directory)
+			}
+		} catch (error) {
+			// Another writer may have created this directory since the lookup.
+			if ((await vault.adapter.stat(directory))?.type !== 'folder') throw error
 		}
 	}
 }

@@ -1,0 +1,106 @@
+import { getPathCollisionKey } from './path-key'
+
+const CHAT_ROOT = '.agents/nutstore-sync'
+const CHAT_SESSION =
+	/^\.agents\/nutstore-sync\/sessions\/(?:v2\/[0-9a-f]\/)?[^/]+\.json$/
+const CHAT_META = `${CHAT_ROOT}/chat-meta.json`
+
+export type PathClass =
+	| {
+			kind: 'markdown' | 'plain-text' | 'canvas' | 'vault-json'
+			storeBase: true
+			allowConflictCopy: true
+	  }
+	| { kind: 'vault-opaque'; storeBase: false; allowConflictCopy: true }
+	| {
+			kind:
+				| 'chat-session'
+				| 'chat-meta'
+				| 'community-plugins-json'
+				| 'config-json'
+				| 'snippet-css'
+				| 'plugin-release'
+				| 'theme-release'
+			storeBase: true
+			allowConflictCopy: false
+	  }
+	| { kind: 'system-opaque'; storeBase: false; allowConflictCopy: false }
+
+export function isChatSessionPath(rawPath: string): boolean {
+	return CHAT_SESSION.test(getPathCollisionKey(rawPath.trim()))
+}
+
+export function isChatMetaPath(rawPath: string): boolean {
+	return getPathCollisionKey(rawPath.trim()) === CHAT_META
+}
+
+export function classifyPath(rawPath: string, configDir?: string): PathClass {
+	const path = getPathCollisionKey(rawPath.trim())
+	const config = configDir ? getPathCollisionKey(configDir.trim()) : ''
+	const systemOpaque = {
+		kind: 'system-opaque',
+		storeBase: false,
+		allowConflictCopy: false,
+	} as const
+	if (!path || path === config || path === CHAT_ROOT) return systemOpaque
+	if (path.startsWith(`${CHAT_ROOT}/`)) {
+		if (CHAT_SESSION.test(path))
+			return { kind: 'chat-session', storeBase: true, allowConflictCopy: false }
+		if (path === CHAT_META)
+			return { kind: 'chat-meta', storeBase: true, allowConflictCopy: false }
+		return systemOpaque
+	}
+	if (config && path.startsWith(`${config}/`)) {
+		const relative = path.slice(config.length + 1)
+		if (
+			/^plugins\/[^/]+\/(?:main\.js|styles\.css|manifest\.json)$/.test(relative)
+		)
+			return {
+				kind: 'plugin-release',
+				storeBase: true,
+				allowConflictCopy: false,
+			}
+		if (/^themes\/[^/]+\/(?:theme\.css|manifest\.json)$/.test(relative))
+			return {
+				kind: 'theme-release',
+				storeBase: true,
+				allowConflictCopy: false,
+			}
+		if (relative === 'community-plugins.json')
+			return {
+				kind: 'community-plugins-json',
+				storeBase: true,
+				allowConflictCopy: false,
+			}
+		if (/^(?:[^/]*\.json|plugins\/[^/]+\/data\.json)$/.test(relative))
+			return { kind: 'config-json', storeBase: true, allowConflictCopy: false }
+		if (/^snippets\/[^/]+\.css$/.test(relative))
+			return { kind: 'snippet-css', storeBase: true, allowConflictCopy: false }
+		return systemOpaque
+	}
+	const name = path.slice(path.lastIndexOf('/') + 1)
+	const dot = name.lastIndexOf('.')
+	switch (dot < 0 ? '' : name.slice(dot + 1)) {
+		case 'md':
+		case 'markdown':
+			return { kind: 'markdown', storeBase: true, allowConflictCopy: true }
+		case 'txt':
+			return { kind: 'plain-text', storeBase: true, allowConflictCopy: true }
+		case 'canvas':
+			return { kind: 'canvas', storeBase: true, allowConflictCopy: true }
+		case 'json':
+			return { kind: 'vault-json', storeBase: true, allowConflictCopy: true }
+	}
+	return { kind: 'vault-opaque', storeBase: false, allowConflictCopy: true }
+}
+
+export function shouldStoreBase(rawPath: string, configDir?: string): boolean {
+	return classifyPath(rawPath, configDir).storeBase
+}
+
+export function allowsConflictCopy(
+	rawPath: string,
+	configDir?: string,
+): boolean {
+	return classifyPath(rawPath, configDir).allowConflictCopy
+}

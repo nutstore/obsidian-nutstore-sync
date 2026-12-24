@@ -2,8 +2,8 @@ import { Notice } from 'obsidian'
 import { getProviderById, sanitizeDefaultSelections } from '~/ai/catalog/config'
 import ProviderEditorModal from '~/components/ProviderEditorModal'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
-import { emitSsoReceive } from '~/events/sso-receive'
 import i18n from '~/i18n'
+import { isAbortError } from '~/utils/abort'
 import logger from '~/utils/logger'
 import { BaseService } from './service.interface'
 import type NutstorePlugin from '..'
@@ -19,15 +19,17 @@ export default class ProtocolService extends BaseService {
 			async (data) => {
 				if (!this.plugin.sync.lifecycle.active) return
 				const scope = this.plugin.sync.lifecycle.scope
-				if (data?.s) {
-					this.plugin.settings.oauthResponseText = data.s
-					await this.plugin.settingsService.saveSettings()
+				try {
+					await this.plugin.sync.sso.completeCallback(data, scope)
 					if (scope.signal.aborted) return
-					new Notice(i18n.t('settings.login.success'), 5000)
+					if (!this.plugin.remoteBaseDir)
+						this.plugin.sync.chooseFolder(() => this.plugin.sync.requestSync())
+					else new Notice(i18n.t('settings.login.success'), 5000)
+				} catch (error) {
+					if (scope.signal.aborted || isAbortError(error)) return
+					logger.error(error)
+					new Notice(i18n.t('settings.login.failure'), 5000)
 				}
-				emitSsoReceive({
-					token: data?.s,
-				})
 			},
 		)
 
@@ -50,6 +52,8 @@ export default class ProtocolService extends BaseService {
 	) {
 		if (!this.plugin.ai.lifecycle.active) return
 		const scope = this.plugin.ai.lifecycle.scope
+		await this.plugin.ai.models.ensureInitialized()
+		if (!this.plugin.ai.lifecycle.active) return
 		const provider = getProviderById(
 			this.plugin.settings.ai.providers,
 			providerId,
@@ -77,7 +81,7 @@ export default class ProtocolService extends BaseService {
 					this.plugin.settings.ai.providers,
 					this.plugin.settings.ai.defaultModel,
 				)
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 				return true
 			},
 			false,

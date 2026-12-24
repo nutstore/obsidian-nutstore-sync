@@ -1,9 +1,7 @@
 import { readFileSync } from 'fs'
 import { describe, expect, it } from 'vitest'
-import {
-	aiProviderDefinitionsSchema,
-	type AIProviderDefinition,
-} from '../core/types'
+import { aiProviderDefinitionsSchema } from '~/migrations/versioned-types/providers'
+import type { AIProviderDefinition } from '~/migrations/versioned-types'
 import {
 	createModelConfig,
 	createProviderConfig,

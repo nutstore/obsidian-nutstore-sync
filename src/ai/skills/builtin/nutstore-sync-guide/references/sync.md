@@ -66,9 +66,6 @@ local work.
   overwritten.
 - When both copies have changed, the item is skipped to protect the local
   edit; this policy does not run the conflict resolver.
-- The plugin never deletes its own files (the `plugins/nutstore-sync/` folder
-  inside the Obsidian config directory). When the remote vault does not have
-  the plugin installed, those local files are preserved, even in Revert mode.
 
 ### Receive Only: Revert Local Changes
 
@@ -79,60 +76,54 @@ Use only when the local vault must be made to match the cloud.
 - Back up first and review pending operations, because this mode can delete
   local-only content.
 
-## Strict and loose modes
+## Matching files on the first sync
 
-- **Strict** checks same-path files without synchronization history instead of
-  assuming they are equal. In two-way sync, such a pair is handled as a
-  conflict; one-way policies follow their chosen source side.
-- **Loose** is the default and is faster for large vaults. If a same-path file
-  has no synchronization history and both copies have the same byte size, it
-  is treated as already synchronized. Their contents are not compared in that
-  case.
-
-Use strict mode when correctness matters more than speed, especially after
-copying files independently to both locations. Use loose mode only when equal
-sizes are an acceptable shortcut.
+Files at the same path with no sync record are checked before becoming a sync
+baseline. Empty files can be matched from metadata. Nonempty files with the
+same size are downloaded once for a byte comparison, then recorded without a
+transfer when they match. Different content follows the selected policy, or
+stays pending when the policy cannot choose safely.
 
 ## Conflict resolution
 
-A two-way file conflict occurs when both copies changed since their last
-known common state. The selected strategy applies to that file.
+A two-way file conflict can occur when both copies changed since their last
+known common state, or when matching paths do not have a verified common state.
+The selected strategy applies to that file.
 
-| Strategy            | User-visible result                                                                                                                                                               | Use when                                                                      |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- |
-| Conflict-free merge | Attempts to produce one merged text file without conflict markers. For JSON, independent object fields can be combined; competing changes to the same value keep the local value. | Both sides contain meaningful text edits and the user will review the result. |
-| Diff3 merge         | Writes Git-style `<<<<<<<`, `=======`, and `>>>>>>>` markers for overlapping edits.                                                                                               | The user wants to inspect and decide every overlap.                           |
-| Local priority      | Replaces the cloud copy with the local file.                                                                                                                                      | The local file is unquestionably correct.                                     |
-| Server priority     | Replaces the local copy with the cloud file.                                                                                                                                      | The cloud file is unquestionably correct.                                     |
+- **Merge when safe** combines supported changes without conflict markers.
+  Markdown and plain text merge non-overlapping line edits against the last
+  common version. Configuration JSON is merged recursively, with local values
+  taking precedence when the same field changed on both sides. Ordinary vault
+  JSON keeps genuinely overlapping edits pending for review.
+- **Local priority** replaces the cloud copy with the local file.
+- **Server priority** replaces the local copy with the cloud file.
 
-Conflict-free merge uses these rules:
+If safe merge cannot combine a vault file, including a binary file, sync saves
+and verifies the local version on both sides as
+`<name>-NSConflict-<hash8>.<ext>` before placing the cloud version at the
+original path. The original is not renamed. Configuration, plugin, theme, and
+chat files never get conflict copies. If an automatic merge is unavailable or
+unsafe, both versions stay unchanged and the item is shown as needing attention.
+Files over the size limit are skipped.
 
-1. If both copies are identical, nothing changes.
-2. For JSON files, fields are merged one by one: independent fields are
-   combined, and a field changed on both sides keeps the local value.
-3. Otherwise DMP derives each branch's edits against the base snapshot, and
-   Yjs CRDT combines them. Edit boundaries preserve complete Unicode code points;
-   competing changes to the same identifiable base number keep the local value.
-4. If that fails, the merge is reported as failed rather than silently
-   overwriting anything, leaving the file for manual handling.
+With two-way safe merging and full configuration sync, manual sync prompts
+before any transfers for conflicting plugin or theme releases. Choose the
+local or cloud version per directory, skip once, or always skip. Code, styles
+and manifest follow the chosen version. Plugin data.json merges separately.
+Always skipping excludes the whole directory including settings on this
+device until the filter is removed. Automatic sync defers version conflicts
+to manual sync.
 
-The three-way merge is based on the last common base blob recorded for the
-file. Concurrent insertions can appear in either order; repeated merges are
-not guaranteed to produce identical results. A successful merge is written to
-both the local note and the remote copy. The independent Diff3 strategy still
-uses Git-style conflict markers.
-
-Automatic text merging is available only for recognized text formats, including
-Markdown, JSON, YAML, CSV, common source/configuration files, and plain text.
-It is not a safe choice for binary or unsupported file types; choose the
-authoritative side instead. Files over the configured size limit are skipped,
-including during conflict handling.
-
-When using conflict-free merge, review the merged note before relying on it.
-When using Diff3, resolve every marker block and make sure no markers remain.
-For a Markdown file with markers, a configured AI model enables the editor's
-conflict-resolution action, which opens a focused ChatBox task; it does not
-silently resolve the file.
+The resolver keeps independent text edits from both versions when this device
+has the common base for the exact pair. Otherwise it compares the two files
+directly. It groups Nutstore-style conflict copies (`-NSConflict`, `-冲突`, and
+`-conflict` suffixes, including shared-folder/device suffixes) with their
+original sibling and uses the same compare, keep, and trash flow. For
+`-NSConflict-<hash8>` copies the fingerprint is checked against the copy bytes;
+when the original sibling exists, a mismatch still resolves as a normal
+conflict copy. Without the original, a fingerprinted copy is only offered for
+restore or trash when its bytes match the fingerprint; otherwise it stays for
+manual review.
 
 If the same path is a folder on one side and a file on the other, correct the
 layout manually before retrying. Do not promise that the plugin can merge that
@@ -150,8 +141,10 @@ kind of conflict.
   Lower the limit if large files are causing reliability problems, but explain
   that skipped files will remain unsynchronized.
 - Configuration-directory sync can exclude the whole Obsidian configuration
-  directory, include only bookmarks, or include it more broadly. Some plugin
-  runtime data remains excluded even when configuration sync is enabled.
+  directory, include only bookmarks, or include it more broadly. With full
+  configuration sync, Nutstore Sync participates as a regular plugin, including
+  its AI settings in `data.json`. Sync settings and WebDAV credentials stay local
+  to each device.
 - Inclusion and exclusion filters apply before reconciliation. Do not tell a
   user that an excluded path will be synchronized.
 
@@ -164,8 +157,8 @@ the exact allowed values, read `references/settings.md`.
    item, a conflict marker, or a connection/error message.
 2. Confirm the intended source of truth and the active policy before proposing
    an override or revert policy.
-3. Check filters, file-size limits, and the selected strict/loose mode before
-   treating an item as a conflict.
+3. Check path filters, file-size limits, and whether both versions share a
+   verified sync record before treating an item as a conflict.
 4. For a conflict, preserve copies of both versions, choose a strategy that
    matches the user's intent, then review the resulting file.
 5. Ask for the visible error or a redacted log excerpt if more evidence is

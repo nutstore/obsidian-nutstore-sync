@@ -1,14 +1,17 @@
+import type { ChatSessionIndexItem } from '~/ai/chat/types'
 import type {
 	ChatDisplayBlock,
 	AppUIMessage,
 	ChatRunState,
 	ChatSubmission,
-	ChatAgentStatus,
 } from '~/ai/chat/types'
+import type {
+	ChatAgentStatus,
+	UserContextItem,
+	AIModelConfig,
+} from '~/migrations/versioned-types'
 import type { LanguageModelUsage } from 'ai'
-import type { UserContextItem } from '~/ai/chat/context/user-context'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
-import type { AIModelConfig } from '~/ai/core/types'
 
 interface ChatModelOption {
 	id: string
@@ -42,14 +45,6 @@ export interface ChatProviderSetupDraft {
 	models: Record<string, AIModelConfig>
 }
 
-interface ChatSessionHistoryItem {
-	appId?: string
-	id: string
-	title: string
-	createdAt: number
-	updatedAt: number
-}
-
 export interface ChatMcpServerOption {
 	name: string
 	connected: boolean
@@ -79,7 +74,8 @@ interface ChatboxViewModel {
 	loading: boolean
 	title: string
 	activeContextItems: UserContextItem[]
-	sessionHistory: ChatSessionHistoryItem[]
+	sessionHistory: string[]
+	sessionHistoryMetadata: ReadonlyMap<string, ChatSessionIndexItem>
 	activeSessionId?: string
 	timeline: ChatTimelineMessageItem[]
 	agentsById: Record<string, ChatAgentView>
@@ -115,6 +111,8 @@ export interface RecallMessageResult {
 
 export interface ChatboxProps extends ChatboxViewModel {
 	onNewSession: () => void
+	onOpenSessionHistory: () => void
+	onLoadSessionHistoryItems: (ids: string[]) => void
 	onCompressContext: () => Promise<void>
 	onSwitchSession: (sessionId: string) => void
 	onExportSession: (

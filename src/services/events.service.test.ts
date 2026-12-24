@@ -2,8 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { emitEndSync } from '~/events'
 import type { ScanIssue } from '~/sync/scope'
 import EventsService from './events.service'
-
-vi.mock('obsidian', () => ({ Notice: class {} }))
+import { StatusService } from './status.service'
 
 const issue = (path: string): ScanIssue => ({
 	path,
@@ -14,7 +13,6 @@ const issue = (path: string): ScanIssue => ({
 describe('EventsService sync end', () => {
 	it('counts failed tasks and unreadable paths together in the status bar', () => {
 		const plugin = {
-			toggleSyncUI: vi.fn(),
 			sync: {
 				status: { setLastSyncTime: vi.fn(), updateSyncStatus: vi.fn() },
 			},
@@ -26,11 +24,34 @@ describe('EventsService sync end', () => {
 			showNotice: false,
 			scanIssues: [issue('Notes 笔记🌱/Section'), issue('Archive/資料📘')],
 		})
-		expect(plugin.toggleSyncUI).toHaveBeenCalledWith(false)
 		expect(plugin.sync.status.setLastSyncTime).toHaveBeenCalledWith(
 			expect.any(Number),
 			3,
 		)
 		service.onunload()
 	})
+})
+
+it('retires the previous completion clock when another status takes its place', () => {
+	vi.useFakeTimers()
+	const setText = vi.fn()
+	const service = new StatusService({
+		addStatusBarItem: () => ({
+			createEl: () => ({ setText, addEventListener: vi.fn() }),
+			remove: vi.fn(),
+		}),
+	} as never)
+	try {
+		service.onload()
+		service.setLastSyncTime(Date.now())
+		vi.advanceTimersByTime(60_000)
+		expect(setText).toHaveBeenCalledTimes(2)
+		service.updateSyncStatus({ text: '正在同步 笔记 🌱' })
+		vi.advanceTimersByTime(120_000)
+		expect(setText).toHaveBeenLastCalledWith('正在同步 笔记 🌱')
+		expect(vi.getTimerCount()).toBe(0)
+	} finally {
+		service.onunload()
+		vi.useRealTimers()
+	}
 })

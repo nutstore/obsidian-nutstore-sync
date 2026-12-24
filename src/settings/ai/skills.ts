@@ -58,7 +58,7 @@ export default class SkillsSettingsSection extends BaseSettings {
 							disabledSkills.add(skill.name)
 						}
 						this.plugin.settings.ai.disabledSkills = [...disabledSkills].sort()
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveAiSettings()
 					}),
 			)
 	}

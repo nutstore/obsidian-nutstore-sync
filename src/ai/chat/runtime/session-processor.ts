@@ -1,5 +1,14 @@
 import type { ModelMessage, ToolSet } from 'ai'
-import type { ChatSession } from '~/ai/chat/domain'
+import type {
+	ChatSession,
+	AppUIMessage,
+	ChatAgentState,
+	ChatSubmission,
+} from '~/ai/chat/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 
 import type { UserContextManager } from '~/ai/chat/context/user-context-manager'
 import { extractErrorMessage } from '~/ai/chat/error-utils'
@@ -37,12 +46,6 @@ import type { RegenerationTransaction } from '~/ai/chat/runtime/regeneration'
 import type { RuntimeStates } from '~/ai/chat/runtime/runtime-state'
 import type { Selection } from '~/ai/chat/runtime/selection'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type {
-	AppUIMessage,
-	ChatAgentState,
-	ChatSubmission,
-} from '~/ai/chat/types'
-import type { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
 import { createAbortError } from '~/utils/abort'
 import i18n from '~/i18n'
 
@@ -210,7 +213,9 @@ export class SessionProcessor {
 		)
 			return
 		const runtime = this.runtimeStates.get(sessionId)
-		if (runtime.processing) return runtime.processing
+		if (runtime.worker) return runtime.worker.work
+		// A synchronous notification during the first claim can re-enter start().
+		if (runtime.scheduler.active) return
 
 		const worker = this.drain(sessionId)
 		let processing: Promise<void>
@@ -218,7 +223,7 @@ export class SessionProcessor {
 			() => this.shutdownWorker(sessionId, runtime, processing),
 			(error) => this.shutdownWorker(sessionId, runtime, processing, { error }),
 		)
-		runtime.processing = processing
+		runtime.worker = { kind: 'turn', work: processing }
 		return processing
 	}
 
@@ -228,13 +233,13 @@ export class SessionProcessor {
 		processing: Promise<void>,
 		failure?: { error: unknown },
 	) {
-		if (runtime.processing !== processing) return
+		if (runtime.worker?.work !== processing) return
 		if (failure) {
 			this.reportTransientError(
 				extractErrorMessage(failure.error, i18n.t('chatbox.requestFailed')),
 			)
 		}
-		runtime.processing = undefined
+		runtime.worker = undefined
 		// Cancelled agent inputs can no longer run; drop them so no queue state
 		// outlives the worker that was waiting on it.
 		discardCancelledAgentInputs(runtime)
@@ -246,7 +251,6 @@ export class SessionProcessor {
 			void this.start(sessionId)
 			return
 		}
-		runtime.runState = 'idle'
 		this.notify()
 	}
 
@@ -311,7 +315,6 @@ export class SessionProcessor {
 		}
 
 		agent.status = 'running'
-		runtime.runState = 'thinking'
 		this.notify()
 		try {
 			if (!isAlive()) {
@@ -360,7 +363,6 @@ export class SessionProcessor {
 						} catch (error) {
 							rememberInputMaterializationError(error)
 						}
-						void this.store.persistMetaAndIndex()
 						this.notify()
 						break
 					}
@@ -417,8 +419,8 @@ export class SessionProcessor {
 						),
 					isTurnAlive: isAlive,
 					onStateChange: (state) => {
-						if (state === 'compacting') runtime.runState = 'compressing'
-						if (state === 'running-turn') runtime.runState = 'thinking'
+						if (state === 'compacting') active.phase = 'compressing'
+						if (state === 'running-turn') active.phase = 'thinking'
 						this.notify()
 					},
 					runTurn: async (continuation, shouldSuspendAtSafePoint) => {
@@ -513,7 +515,6 @@ export class SessionProcessor {
 		} finally {
 			agent.status = 'idle'
 			this.compactionCoordinator.cancel(session.id, agent.id)
-			runtime.runState = 'idle'
 			if (!this.state.deletedSessionIds.has(session.id)) this.notify()
 		}
 	}
@@ -543,7 +544,6 @@ export class SessionProcessor {
 			} else this.messageOps.rollbackRegeneration(session, regeneration)
 		} else this.messageFactory.removeIncompleteToolCalls(agent)
 		try {
-			if (regeneration) await this.store.persistMetaAndIndex()
 			await this.store.persistSession(session)
 		} finally {
 			cancelActiveTurn(runtime, turnId, active.abortController.signal)
@@ -583,7 +583,6 @@ export class SessionProcessor {
 			)
 		}
 		try {
-			if (regeneration) await this.store.persistMetaAndIndex()
 			await this.store.persistSession(session)
 		} finally {
 			failActiveTurn(runtime, turnId, active.abortController.signal)

@@ -1,4 +1,5 @@
 export * from './Chatbox'
+export * from './ConflictResolver'
 export * from './ScanIssueList'
 export * from './TaskSelectionVirtualList'
 export * from './WebDAVExplorer'

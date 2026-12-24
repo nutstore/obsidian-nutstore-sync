@@ -4,7 +4,9 @@ import { Subject } from 'rxjs'
 interface SyncEndProps {
 	showNotice: boolean
 	failedCount: number
+	pendingCount?: number
 	scanIssues?: readonly ScanIssue[]
+	conflictCopyCount?: number
 }
 
 const endSync = new Subject<SyncEndProps>()

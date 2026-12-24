@@ -1,4 +1,16 @@
-import { type App, normalizePath, TFile, Vault } from 'obsidian'
+import {
+	type App,
+	normalizePath,
+	type SecretStorage,
+	TFile,
+	Vault,
+} from 'obsidian'
+import { join } from 'path-browserify'
+import { getIOIdentity } from '~/modules/guard-io'
+import { AsyncMutex } from '~/utils/async-lock'
+import { normalizeVaultPath } from '~/utils/normalize-vault-path'
+
+import { arrayBufferEquals } from './array-buffer-equals'
 
 type LocalPathListener = (path: string) => void
 
@@ -54,39 +66,86 @@ export async function existsLocalPath(vault: Vault, path: string) {
 	return await vault.adapter.exists(normalizedPath)
 }
 
-export async function readLocalBinary(vault: Vault, path: string) {
+// Indexed files use Vault. Hidden and not-yet-indexed files use the adapter.
+async function resolveLocalRead(
+	vault: Vault,
+	path: string,
+): Promise<TFile | string> {
 	const normalizedPath = normalizePath(path)
-	if (isAdapterPathNormalized(vault, normalizedPath)) {
-		return await vault.adapter.readBinary(normalizedPath)
-	}
+	if (isAdapterPathNormalized(vault, normalizedPath)) return normalizedPath
+
 	const file = vault.getAbstractFileByPath(normalizedPath)
+	if (file instanceof TFile) return file
 	if (!file) {
-		throw new Error('cannot find file in local fs: ' + normalizedPath)
+		const stat = await vault.adapter.stat(normalizedPath)
+		if (!stat)
+			throw new Error('cannot find file in local fs: ' + normalizedPath)
+		if (stat.type === 'file') return normalizedPath
 	}
-	if (!(file instanceof TFile)) {
-		throw new Error('local path is not a file: ' + normalizedPath)
-	}
-	return await vault.readBinary(file)
+	throw new Error('local path is not a file: ' + normalizedPath)
 }
+
+export async function readLocalBinary(vault: Vault, path: string) {
+	const file = await resolveLocalRead(vault, path)
+	return typeof file === 'string'
+		? vault.adapter.readBinary(file)
+		: vault.readBinary(file)
+}
+
+export async function readLocalText(vault: Vault, path: string) {
+	const file = await resolveLocalRead(vault, path)
+	return typeof file === 'string' ? vault.adapter.read(file) : vault.read(file)
+}
+
+export class LocalWriteVerificationError extends Error {
+	constructor(path: string, cause?: unknown) {
+		super(`Local file write did not verify: ${path}`, { cause })
+	}
+}
+
+export async function verifyAdapterBytes(
+	vault: Vault,
+	path: string,
+	expected: ArrayBuffer,
+) {
+	const actual = await vault.adapter
+		.readBinary(path)
+		.catch((error: unknown) => {
+			throw new LocalWriteVerificationError(path, error)
+		})
+	if (!arrayBufferEquals(actual, expected))
+		throw new LocalWriteVerificationError(path)
+}
+
+export type LocalBinaryWriteVerification = 'write' | 'bytes'
 
 export async function writeLocalBinary(
 	vault: Vault,
 	path: string,
 	data: ArrayBuffer,
+	options?: { verify: LocalBinaryWriteVerification },
 ) {
 	const normalizedPath = normalizePath(path)
-	if (isAdapterPathNormalized(vault, normalizedPath)) {
-		await vault.adapter.writeBinary(normalizedPath, data)
-	} else {
-		const file = vault.getAbstractFileByPath(normalizedPath)
-		if (file instanceof TFile) {
-			await vault.modifyBinary(file, data)
-		} else if (await vault.adapter.exists(normalizedPath)) {
+	try {
+		if (isAdapterPathNormalized(vault, normalizedPath)) {
 			await vault.adapter.writeBinary(normalizedPath, data)
 		} else {
-			await vault.createBinary(normalizedPath, data)
+			const file = vault.getAbstractFileByPath(normalizedPath)
+			if (file instanceof TFile) {
+				await vault.modifyBinary(file, data)
+			} else if (await vault.adapter.exists(normalizedPath)) {
+				await vault.adapter.writeBinary(normalizedPath, data)
+			} else {
+				await vault.createBinary(normalizedPath, data)
+			}
 		}
+	} catch (error) {
+		if (options?.verify)
+			throw new LocalWriteVerificationError(normalizedPath, error)
+		throw error
 	}
+	if (options?.verify === 'bytes')
+		await verifyAdapterBytes(vault, normalizedPath, data)
 	emitLocalPathChanged(normalizedPath)
 }
 
@@ -107,19 +166,22 @@ export async function writeLocalText(vault: Vault, path: string, data: string) {
 	emitLocalPathChanged(normalizedPath)
 }
 
-export async function readLocalText(vault: Vault, path: string) {
-	const normalizedPath = normalizePath(path)
-	if (isAdapterPathNormalized(vault, normalizedPath)) {
-		return await vault.adapter.read(normalizedPath)
+async function removeAdapterPath(
+	vault: Vault,
+	normalizedPath: string,
+	recursive: boolean,
+) {
+	const stat = await vault.adapter.stat(normalizedPath)
+	if (!stat) {
+		return
 	}
-	const file = vault.getAbstractFileByPath(normalizedPath)
-	if (!file) {
-		throw new Error('cannot find file in local fs: ' + normalizedPath)
+	if (stat.type === 'folder') {
+		await vault.adapter.rmdir(normalizedPath, recursive)
+		emitLocalPathChanged(normalizedPath)
+		return
 	}
-	if (!(file instanceof TFile)) {
-		throw new Error('local path is not a file: ' + normalizedPath)
-	}
-	return await vault.read(file)
+	await vault.adapter.remove(normalizedPath)
+	emitLocalPathChanged(normalizedPath)
 }
 
 /**
@@ -150,23 +212,69 @@ export async function removeLocalPath(
 	const { vault, fileManager } = app
 	const normalizedPath = normalizePath(path)
 	if (isAdapterPathNormalized(vault, normalizedPath)) {
-		const stat = await vault.adapter.stat(normalizedPath)
-		if (!stat) {
-			return
-		}
-		if (stat.type === 'folder') {
-			await vault.adapter.rmdir(normalizedPath, recursive)
-			emitLocalPathChanged(normalizedPath)
-			return
-		}
-		await vault.adapter.remove(normalizedPath)
-		emitLocalPathChanged(normalizedPath)
+		await removeAdapterPath(vault, normalizedPath, recursive)
 		return
 	}
 	const file = vault.getAbstractFileByPath(normalizedPath)
 	if (!file) {
+		await removeAdapterPath(vault, normalizedPath, recursive)
 		return
 	}
 	await fileManager.trashFile(file)
 	emitLocalPathChanged(normalizedPath)
+}
+
+export const PLUGIN_LOCAL_STATE_SUFFIX = 'plugins/nutstore-sync/.local'
+const locks = new WeakMap<object, Map<string, AsyncMutex>>()
+
+export interface LocalStorageHost {
+	readonly vault: Vault
+	readonly secretStorage: SecretStorage
+	/** Obsidian's device-local app identifier. */
+	readonly appId: string
+}
+
+export function getLocalStateDir(configDir: string) {
+	return normalizeVaultPath(
+		join(normalizeVaultPath(configDir), PLUGIN_LOCAL_STATE_SUFFIX),
+	)
+}
+
+const LOCAL_APP_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
+
+/** Read Obsidian's per-app identifier from its private API in one place. */
+export function getObsidianAppId(app: App): string {
+	const appId = (app as App & { appId?: unknown }).appId
+	if (typeof appId !== 'string' || !LOCAL_APP_ID.test(appId))
+		throw new Error('Obsidian appId is unavailable or invalid')
+	return appId
+}
+
+export function getLocalObjectStorageDir(configDir: string, appId: string) {
+	if (!LOCAL_APP_ID.test(appId)) throw new Error('Invalid Obsidian appId')
+	return join(getLocalStateDir(configDir), appId)
+}
+
+export function getAdapterPathMutex(
+	adapter: Vault['adapter'],
+	path: string,
+): AsyncMutex {
+	const identity = getIOIdentity(adapter)
+	let paths = locks.get(identity)
+	if (!paths) {
+		paths = new Map()
+		locks.set(identity, paths)
+	}
+	let mutex = paths.get(path)
+	if (!mutex) {
+		mutex = new AsyncMutex()
+		paths.set(path, mutex)
+	}
+	return mutex
+}
+
+export function isLocalStatePath(path: string, configDir: string) {
+	const normalized = normalizeVaultPath(path).toLowerCase()
+	const localDir = getLocalStateDir(configDir).toLowerCase()
+	return normalized === localDir || normalized.startsWith(`${localDir}/`)
 }
