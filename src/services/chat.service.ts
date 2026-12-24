@@ -79,7 +79,7 @@ import { createAbortError, isAbortError } from '~/utils/abort'
 import SessionExportModal from '~/components/SessionExportModal'
 import { openProviderSetupModelEditor } from '~/components/ModelEditorModal'
 import i18n from '~/i18n'
-import { createUniqueWordId } from '~/utils/create-id'
+import createId from '~/utils/create-id'
 import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
@@ -1258,9 +1258,7 @@ export default class ChatService extends BaseService {
 		const now = Date.now()
 		return {
 			schemaVersion: 2,
-			id: await createUniqueWordId('session', (id) =>
-				this.state.sessionIndex.some((item) => item.id === id),
-			),
+			id: createId('session'),
 			createdAt: now,
 			updatedAt: now,
 			model: providerId && modelId ? { providerId, modelId } : undefined,

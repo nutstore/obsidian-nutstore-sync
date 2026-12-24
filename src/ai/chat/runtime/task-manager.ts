@@ -47,7 +47,7 @@ import { writeBashTmpText } from '~/ai/tools/bash/tmp-fs'
 import type { DispatchTaskParams, DispatchTaskResult } from '~/ai/tools/task'
 import i18n from '~/i18n'
 import { createAbortError } from '~/utils/abort'
-import createId, { createUniqueWordId } from '~/utils/create-id'
+import createId from '~/utils/create-id'
 import { MessageFactory } from '../messages/message-factory'
 
 const UNIDENTIFIED_EXECUTION_ID = 'unidentified'
@@ -611,7 +611,7 @@ export class TaskManager implements AgentCommunication {
 		)
 
 		const now = Date.now()
-		const agentId = await this.createAgentId(session, definition.id)
+		const agentId = createId(definition.id)
 		if (isTerminalAgent(parent) || origin.signal.aborted) {
 			throw createAbortError('Task origin cancelled')
 		}
@@ -657,12 +657,6 @@ export class TaskManager implements AgentCommunication {
 			subagentType: definition.id,
 			status: 'dispatched',
 		}
-	}
-
-	private async createAgentId(session: ChatSession, agentType: string) {
-		return createUniqueWordId(agentType, (id) =>
-			Boolean(findAgent(getMasterAgent(session), id)),
-		)
 	}
 
 	private resolveSubagentModelSelection(

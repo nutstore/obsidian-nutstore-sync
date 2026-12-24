@@ -1,5 +1,4 @@
 import { tool } from 'ai'
-import { idAgent } from 'id-agent'
 import * as z from 'zod/mini'
 import {
 	AGENTS_MOUNT_POINT,
@@ -24,6 +23,7 @@ import {
 } from '~/ai/tools/tool-context'
 import i18n from '~/i18n'
 import { booleanValue, textValue } from '../shared'
+import createId from '~/utils/create-id'
 
 const MAX_INLINE_BASH_OUTPUT_CHARS = 20 * 1024
 
@@ -85,7 +85,7 @@ export const bashTool = tool({
 			reversibleOps: result.reversibleOps,
 		})
 		if (output.length > MAX_INLINE_BASH_OUTPUT_CHARS) {
-			const outputPath = `${BASH_TMP_MOUNT_POINT}/${idAgent({ prefix: 'bash', words: 3 })}.txt`
+			const outputPath = `${BASH_TMP_MOUNT_POINT}/${createId('bash')}.txt`
 			await writeBashTmpText(app, outputPath, output)
 			return `Bash output was too long to return inline (${output.length} characters). The complete output was written to ${outputPath}. Use bash commands such as rg, sed, head, or tail to inspect it in smaller chunks.`
 		}

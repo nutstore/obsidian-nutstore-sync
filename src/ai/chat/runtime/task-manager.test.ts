@@ -1,5 +1,4 @@
 import type { LanguageModelUsage } from 'ai'
-import { parse as parseAgentId } from 'id-agent'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
 	createAIRuntimeHarness,
@@ -355,7 +354,7 @@ describe('TaskManager parent notifications and execution lifecycle', () => {
 		expect(writeTaskResult).not.toHaveBeenCalled()
 	})
 
-	it('dispatches a typed subagent with an id-agent task id', async () => {
+	it('dispatches a typed subagent with a uuid v7 task id', async () => {
 		const f = createAIRuntimeHarness({
 			model: { providerId: 'provider', modelId: 'model' },
 		})
@@ -371,7 +370,7 @@ describe('TaskManager parent notifications and execution lifecycle', () => {
 			testOrigin(),
 		)
 
-		expect(parseAgentId(output.taskId)?.prefix).toBe(EXPLORER_AGENT_ID)
+		expect(output.taskId.startsWith(`${EXPLORER_AGENT_ID}-`)).toBe(true)
 		expect(f.master.subagents[output.taskId]).toMatchObject({
 			id: output.taskId,
 			type: EXPLORER_AGENT_ID,
