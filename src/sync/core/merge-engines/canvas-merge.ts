@@ -279,22 +279,45 @@ function mergeIdArray<T extends { id: string; [key: string]: JsonValue }>(
 		remoteReordered && !localReordered ? remoteArr : localArr
 	const secondarySource = primarySource === localArr ? remoteArr : localArr
 
+	// Insert each run before its next surviving shared layer. Additions from
+	// the primary side keep precedence within the same gap.
+	const positions = new Map(primarySource.map(({ id }, index) => [id, index]))
+	const before = new Map<string, T[]>()
+	let pending: T[] = []
+	let previous = -1
+	let sharedInsertion = -1
+	for (const { id } of secondarySource) {
+		const merged = mergedById.get(id)
+		if (!merged) continue
+		const position = positions.get(id)
+		if (position === undefined) {
+			pending.push(merged)
+			continue
+		}
+		if (!preserveOrderStrictly) continue
+		// A node added on both sides must agree on its position relative
+		// to all other shared layers, even if its fields are identical.
+		if (position < sharedInsertion) return null
+		if (!baseMap.has(id)) {
+			if (position < previous) return null
+			sharedInsertion = position
+		}
+		if (pending.length) {
+			if (position < previous) return null
+			before.set(id, pending)
+			pending = []
+		}
+		previous = Math.max(previous, position)
+	}
+
 	const ordered: T[] = []
-	const emitted = new Set<string>()
-	for (const item of primarySource) {
-		const merged = mergedById.get(item.id)
-		if (merged && !emitted.has(item.id)) {
-			emitted.add(item.id)
-			ordered.push(merged)
-		}
+	for (const { id } of primarySource) {
+		const merged = mergedById.get(id)
+		if (!merged) continue
+		for (const item of before.get(id) ?? []) ordered.push(item)
+		ordered.push(merged)
 	}
-	for (const item of secondarySource) {
-		const merged = mergedById.get(item.id)
-		if (merged && !emitted.has(item.id)) {
-			emitted.add(item.id)
-			ordered.push(merged)
-		}
-	}
+	for (const item of pending) ordered.push(item)
 
 	return ordered
 }

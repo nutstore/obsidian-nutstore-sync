@@ -137,6 +137,52 @@ describe('canvasMergeEngine (JSON Canvas 1.0)', () => {
 		])
 	})
 
+	it.each([
+		['ab', 'ab', 'acb', 'acb'],
+		['ab', 'acb', 'ab', 'acb'],
+		['ab', 'axb', 'yacdbz', 'yaxcdbz'],
+		['abc', 'ac', 'abxyc', 'axyc'],
+		['abc', 'cab', 'axbc', 'caxb'],
+		['ab', 'axcb', 'acyb', 'axcyb'],
+	])(
+		'preserves inserted layers for base %s, local %s and remote %s',
+		(base, local, remote, expected) => {
+			const nodes = (ids: string, text = 'original') =>
+				[...ids].map((id) => (id === 'a' ? { id, text } : { id }))
+			const result = canvasMergeEngine.merge({
+				filePath: canvasPath,
+				baseContentText: json({ nodes: nodes(base) }),
+				localContentText: json({ nodes: nodes(local, 'edited') }),
+				remoteContentText: json({ nodes: nodes(remote) }),
+				hasBase: true,
+			})
+			expect(result.success).toBe(true)
+			expect(JSON.parse(result.mergedText!).nodes).toEqual(
+				nodes(expected, 'edited'),
+			)
+		},
+	)
+
+	it.each([
+		['ba', 'acb'],
+		['acb', 'abc'],
+		['abc', 'acb'],
+	])(
+		'rejects incompatible insertion positions in %s and %s',
+		(local, remote) => {
+			const canvas = (ids: string) =>
+				json({ nodes: [...ids].map((id) => ({ id })) })
+			const result = canvasMergeEngine.merge({
+				filePath: canvasPath,
+				baseContentText: canvas('ab'),
+				localContentText: canvas(local),
+				remoteContentText: canvas(remote),
+				hasBase: true,
+			})
+			expect(result.conflictReason).toBe('overlapping-edits')
+		},
+	)
+
 	it('preserves single-side z-index reorder and rejects conflicting concurrent z-index reorders', () => {
 		const nA = {
 			id: 'a',
