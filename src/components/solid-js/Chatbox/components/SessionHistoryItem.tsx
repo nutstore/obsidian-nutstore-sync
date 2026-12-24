@@ -1,23 +1,24 @@
 import { Menu } from 'obsidian'
 import { Show } from 'solid-js'
-import type { ChatboxProps } from '~/ai/chat/ui/types'
+import type { ChatSessionIndexItem } from '~/ai/chat/types'
 import { t } from '../../i18n'
 import { formatTime } from '../utils'
 
 export function SessionHistoryItem(props: {
-	session: ChatboxProps['sessionHistory'][number]
+	sessionId: string
+	metadata?: ChatSessionIndexItem
 	isActive: boolean
 	isRunning?: boolean
 	onSelect: (sessionId: string) => void
 	onExport: (sessionId: string) => void
 	onDelete: (sessionId: string) => void
 }) {
-	const activate = () => props.onSelect(props.session.id)
+	const activate = () => props.onSelect(props.sessionId)
 
 	const showSessionMenu = (event: MouseEvent) => {
 		event.preventDefault()
 		event.stopPropagation()
-		const sessionId = props.session.id
+		const sessionId = props.sessionId
 		const onExport = props.onExport
 		const onDelete = props.onDelete
 		const menu = new Menu()
@@ -65,11 +66,13 @@ export function SessionHistoryItem(props: {
 			<div class=":uno: flex items-start justify-between gap-3">
 				<div class=":uno: min-w-0 flex-1">
 					<div class=":uno: truncate pr-1 text-sm font-medium text-[var(--text-normal)]">
-						{props.session.title}
+						{props.metadata?.title ?? props.sessionId}
 					</div>
 					<div class=":uno: mt-2 flex items-center gap-1 text-xs text-[var(--text-muted)]">
-						{formatTime(props.session.createdAt)}
-						<Show when={props.session.appId}>
+						<Show when={props.metadata}>
+							{(metadata) => formatTime(metadata().createdAt)}
+						</Show>
+						<Show when={props.metadata?.appId}>
 							<span title={t('apps.workspace')}> · App</span>
 						</Show>
 						<Show when={props.isRunning}>

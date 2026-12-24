@@ -363,7 +363,6 @@ export class SessionProcessor {
 						} catch (error) {
 							rememberInputMaterializationError(error)
 						}
-						void this.store.persistMetaAndIndex()
 						this.notify()
 						break
 					}
@@ -545,7 +544,6 @@ export class SessionProcessor {
 			} else this.messageOps.rollbackRegeneration(session, regeneration)
 		} else this.messageFactory.removeIncompleteToolCalls(agent)
 		try {
-			if (regeneration) await this.store.persistMetaAndIndex()
 			await this.store.persistSession(session)
 		} finally {
 			cancelActiveTurn(runtime, turnId, active.abortController.signal)
@@ -585,7 +583,6 @@ export class SessionProcessor {
 			)
 		}
 		try {
-			if (regeneration) await this.store.persistMetaAndIndex()
 			await this.store.persistSession(session)
 		} finally {
 			failActiveTurn(runtime, turnId, active.abortController.signal)

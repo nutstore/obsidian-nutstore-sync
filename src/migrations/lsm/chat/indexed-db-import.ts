@@ -102,6 +102,7 @@ interface ChatImportResult extends SessionMetadata {
 export async function importIndexedDbChatSessions(
 	source: IndexedDbSessionStore,
 	backend: SessionsFileBackend,
+	legacyTitles?: ReadonlyMap<string, string>,
 ): Promise<ChatImportResult | null> {
 	let keys: string[]
 	try {
@@ -135,13 +136,19 @@ export async function importIndexedDbChatSessions(
 			try {
 				const ctx: SessionContext = {
 					key,
-					title: titles.get(key),
+					title: titles.get(key) || legacyTitles?.get(key),
 					source,
 					backend,
 				}
 				const state = await sessionMigration.run(ctx)
 				if (ctx.written) migrated = true
-				if (state !== sessionMigration.latest) allSucceeded = false
+				if (state !== sessionMigration.latest && !ctx.invalidSource) {
+					allSucceeded = false
+					continue
+				}
+				// Keep the IndexedDB source until both file upgrades have settled.
+				if (canMutateSource && source.isUsingIndexedDb?.() !== false)
+					await source.unsetSession(key)
 			} catch (error) {
 				allSucceeded = false
 				logger.warn(

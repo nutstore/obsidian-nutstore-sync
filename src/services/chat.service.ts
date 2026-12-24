@@ -25,7 +25,7 @@ import type {
 	AIModelConfig,
 	AIProviderConfig,
 } from '~/migrations/versioned-types'
-import type { ChatSession, ChatSessionIndexItem } from '~/ai/chat/types'
+import type { ChatSession } from '~/ai/chat/types'
 import type { AiModelSettings } from '~/settings/types'
 import { UserContextManager } from '~/ai/chat/context/user-context-manager'
 import { extractErrorMessage } from '~/ai/chat/error-utils'
@@ -58,7 +58,10 @@ import { Selection } from '~/ai/chat/runtime/selection'
 import { SessionProcessor } from '~/ai/chat/runtime/session-processor'
 import { TaskManager } from '~/ai/chat/runtime/task-manager'
 import { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
-import { SessionsFileBackend } from '~/ai/chat/session/session-files'
+import {
+	SessionsFileBackend,
+	getChatSessionId,
+} from '~/ai/chat/session/session-files'
 import { SessionStore } from '~/ai/chat/session/session-store'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
 import { resolveProviderSetupState } from '~/ai/chat/ui/provider-setup'
@@ -81,12 +84,15 @@ import { openProviderSetupModelEditor } from '~/components/ModelEditorModal'
 import i18n from '~/i18n'
 import createId from '~/utils/create-id'
 import logger from '~/utils/logger'
+import { onLocalPathChanged } from '~/utils/local-vault-io'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
 
 type ChatboxActionHandlers = Pick<
 	ChatboxProps,
 	| 'onNewSession'
+	| 'onOpenSessionHistory'
+	| 'onLoadSessionHistoryItems'
 	| 'onCompressContext'
 	| 'onSwitchSession'
 	| 'onExportSession'
@@ -136,10 +142,7 @@ export default class ChatService extends BaseService {
 	private readonly skillRepository: SkillRepository
 	private readonly viewProjector = new ChatViewProjector()
 	private viewActions?: ChatboxActionHandlers
-	private sessionHistoryCache?: {
-		source: ChatSessionIndexItem[]
-		result: ChatboxProps['sessionHistory']
-	}
+	private sessionHistoryDirty = false
 	private providerOptionsCache?: ChatProviderOption[]
 
 	constructor(
@@ -166,6 +169,19 @@ export default class ChatService extends BaseService {
 				this.taskManager?.cleanupSessionAgentTracking(session)
 			},
 		)
+		scope.register(
+			onLocalPathChanged((path) => {
+				const id = getChatSessionId(path)
+				if (
+					!id ||
+					this.state.loadedSessions.has(id) ||
+					this.state.deletedSessionIds.has(id)
+				)
+					return
+				this.sessionHistoryDirty = true
+				if (this.store.invalidateHistoryItem(id)) this.notify()
+			}),
+		)
 		const memory = plugin.ai.memory.repository
 		const contextSources = { skills: this.skillRepository, memory }
 		this.toolExecutor = new ToolExecutor(
@@ -191,7 +207,6 @@ export default class ChatService extends BaseService {
 				persist: async (session) => {
 					await this.store.persistSession(session)
 					this.store.upsertSessionIndexItem(session)
-					await this.store.persistMetaAndIndex()
 					this.notify()
 				},
 			},
@@ -342,7 +357,9 @@ export default class ChatService extends BaseService {
 	}
 
 	private async initializeInternal() {
-		const initialSession = await this.store.loadInitialSession()
+		const initialSession = await this.store.loadInitialSession(
+			this.scope.signal,
+		)
 		this.scope.check()
 		if (initialSession) {
 			const restored =
@@ -350,14 +367,13 @@ export default class ChatService extends BaseService {
 			if (restored) await this.store.persistSession(initialSession)
 		}
 
-		if (!this.state.sessionIndex.length) {
+		if (!initialSession) {
 			const session = await this.createEmptySession()
 			this.scope.check()
 			this.state.activeSessionId = session.id
 			this.state.loadedSessions.set(session.id, session)
 			this.store.upsertSessionIndexItem(session)
 			await this.store.persistSession(session)
-			await this.store.persistMetaAndIndex()
 			return
 		}
 	}
@@ -425,7 +441,8 @@ export default class ChatService extends BaseService {
 			loading,
 			title: this.getActiveSessionTitle(),
 			activeContextItems: [],
-			sessionHistory: this.getSessionHistory(),
+			sessionHistory: this.state.sessionIds,
+			sessionHistoryMetadata: this.state.sessionIndex,
 			activeSessionId: this.state.activeSessionId,
 			timeline: projected?.timeline ?? [],
 			agentsById: projected?.agentsById ?? {},
@@ -475,16 +492,6 @@ export default class ChatService extends BaseService {
 			contextWindow,
 			...this.getViewActions(),
 		}
-	}
-
-	private getSessionHistory(): ChatboxProps['sessionHistory'] {
-		const source = this.state.sessionIndex
-		if (this.sessionHistoryCache?.source === source) {
-			return this.sessionHistoryCache.result
-		}
-		const result = source.map((item) => ({ ...item }))
-		this.sessionHistoryCache = { source, result }
-		return result
 	}
 
 	/** Stable view callbacks keep unchanged props out of the render path. */
@@ -548,9 +555,8 @@ export default class ChatService extends BaseService {
 
 	private getActiveSessionTitle() {
 		return (
-			this.state.sessionIndex.find(
-				(item) => item.id === this.state.activeSessionId,
-			)?.title || i18n.t('chatbox.newChat')
+			this.state.sessionIndex.get(this.state.activeSessionId ?? '')?.title ||
+			i18n.t('chatbox.newChat')
 		)
 	}
 
@@ -642,6 +648,31 @@ export default class ChatService extends BaseService {
 	private bindViewActions(): ChatboxActionHandlers {
 		return {
 			onNewSession: () => void this.startNewSession(),
+			onOpenSessionHistory: () => {
+				this.store.retryUnavailableHistoryItems()
+				if (!this.sessionHistoryDirty) return
+				this.sessionHistoryDirty = false
+				void this.scope.background(
+					async () => {
+						await this.initialize()
+						await this.store.refreshSessionIds(this.scope.signal)
+						this.notify()
+					},
+					(error) => {
+						this.sessionHistoryDirty = true
+						logger.warn('Failed to refresh chat history', error)
+					},
+				)
+			},
+			onLoadSessionHistoryItems: (ids) => {
+				void this.scope.background(
+					async () => {
+						if (await this.store.loadHistoryItems(ids, this.scope.signal))
+							this.notify()
+					},
+					(error) => logger.warn('Failed to load chat history', error),
+				)
+			},
 			onCompressContext: () => this.compressContext(),
 			onSwitchSession: (sessionId: string) =>
 				void this.switchSession(sessionId),
@@ -755,7 +786,6 @@ export default class ChatService extends BaseService {
 			throw error
 		}
 		this.store.upsertSessionIndexItem(session)
-		await this.store.persistMetaAndIndex()
 		this.notify()
 	}
 
@@ -789,9 +819,6 @@ export default class ChatService extends BaseService {
 		void this.store.persistSession(session).catch((error) => {
 			logger.error('Failed to persist new chat session', error)
 		})
-		void this.store.persistMetaAndIndex().catch((error) => {
-			logger.error('Failed to persist chat session index', error)
-		})
 		return session
 	}
 
@@ -822,7 +849,7 @@ export default class ChatService extends BaseService {
 	async switchSession(sessionId: string) {
 		await this.initialize()
 		this.scope.check()
-		if (!this.state.sessionIndex.some((item) => item.id === sessionId)) {
+		if (!this.state.sessionIds.includes(sessionId)) {
 			return
 		}
 
@@ -831,41 +858,38 @@ export default class ChatService extends BaseService {
 		this.state.activeSessionId = sessionId
 		const restored = this.taskManager.restoreMasterTaskContinuations(session)
 		if (restored) await this.store.persistSession(session)
-		await this.store.persistMetaAndIndex()
 		this.notify()
 	}
 
 	async deleteSession(sessionId: string) {
 		await this.initialize()
 		this.scope.check()
-		if (!this.state.sessionIndex.some((item) => item.id === sessionId)) {
+		if (!this.state.sessionIds.includes(sessionId)) {
 			return
 		}
 
 		this.state.deletedSessionIds.add(sessionId)
-		this.compactionCoordinator.cancel(sessionId)
-		const session = this.state.loadedSessions.get(sessionId)
-		if (session) {
-			await this.stopSessionRun(session, { waitForWorker: true })
-			this.taskManager.cancelAllNonTerminalAgents(session)
-			this.taskManager.cleanupSessionAgentTracking(session)
-		}
-
-		this.state.sessionIndex = this.state.sessionIndex.filter(
-			(item) => item.id !== sessionId,
-		)
-		if (this.state.activeSessionId === sessionId) {
-			this.state.activeSessionId = this.state.sessionIndex[0]?.id
-			if (this.state.activeSessionId) {
-				await this.store.loadSessionById(this.state.activeSessionId)
+		try {
+			this.compactionCoordinator.cancel(sessionId)
+			const session = this.state.loadedSessions.get(sessionId)
+			if (session) {
+				await this.stopSessionRun(session, { waitForWorker: true })
+				this.taskManager.cancelAllNonTerminalAgents(session)
+				this.taskManager.cleanupSessionAgentTracking(session)
 			}
+			await this.store.deleteSession(sessionId)
+		} catch (error) {
+			this.state.deletedSessionIds.delete(sessionId)
+			throw error
 		}
 
 		this.state.loadedSessions.delete(sessionId)
 		this.state.runtimeBySessionId.delete(sessionId)
 		this.state.autoApproveRequestsBySessionId.delete(sessionId)
-		await this.store.deleteSession(sessionId)
-		await this.store.persistMetaAndIndex()
+		if (this.state.activeSessionId === sessionId) {
+			this.state.activeSessionId = undefined
+			await this.store.loadFirstAvailableSession(this.scope.signal)
+		}
 		this.notify()
 		new Notice(i18n.t('chatbox.sessionDeleted'))
 	}
@@ -876,7 +900,7 @@ export default class ChatService extends BaseService {
 	) {
 		await this.initialize()
 		this.scope.check()
-		if (!this.state.sessionIndex.some((item) => item.id === sessionId)) {
+		if (!this.state.sessionIds.includes(sessionId)) {
 			new Notice(i18n.t('chatbox.errors.sessionNotFound'))
 			return
 		}
@@ -894,8 +918,7 @@ export default class ChatService extends BaseService {
 			const session = await this.store.loadSessionById(sessionId)
 			this.scope.check()
 			const title =
-				this.state.sessionIndex.find((item) => item.id === sessionId)?.title ||
-				deriveTitle(session)
+				this.state.sessionIndex.get(sessionId)?.title || deriveTitle(session)
 			const file = await exportSessionToMarkdownFile({
 				vault: guardAppIO(this.plugin.app, this.scope.check, this.scope.track)
 					.vault,

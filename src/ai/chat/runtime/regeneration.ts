@@ -10,7 +10,6 @@ export interface RegenerationTransaction {
 	originalReadVaultPaths?: string[]
 	originalSessionUpdatedAt: number
 	originalSessionIndexItem?: ChatSessionIndexItem
-	originalSessionIndexPosition: number
 	prefixLength: number
 	suffix: AppUIMessage[]
 }

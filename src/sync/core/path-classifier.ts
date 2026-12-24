@@ -1,7 +1,8 @@
 import { getPathCollisionKey } from './path-key'
 
 const CHAT_ROOT = '.agents/nutstore-sync'
-const CHAT_SESSION = /^\.agents\/nutstore-sync\/sessions\/[^/]+\.json$/
+const CHAT_SESSION =
+	/^\.agents\/nutstore-sync\/sessions\/(?:v2\/[0-9a-f]\/)?[^/]+\.json$/
 const CHAT_META = `${CHAT_ROOT}/chat-meta.json`
 
 export type PathClass =

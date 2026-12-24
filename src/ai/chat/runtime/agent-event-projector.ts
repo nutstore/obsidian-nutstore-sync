@@ -276,7 +276,6 @@ export class AgentEventProjector {
 			}
 			case 'tool-results': {
 				if (!this.options.isTurnAlive()) return
-				let titleUpdated = false
 				for (const outcome of event.outcomes) {
 					const target = this.options.messageFactory.findToolPart(
 						this.options.agent,
@@ -325,7 +324,6 @@ export class AgentEventProjector {
 							this.options.session,
 							metadata.sessionTitle,
 						)
-						titleUpdated = true
 					}
 					this.options.messageFactory.setMessageOperations(
 						this.options.agent,
@@ -344,9 +342,6 @@ export class AgentEventProjector {
 				this.assistantMessage = undefined
 				this.touch()
 				await this.options.store.persistSession(this.options.session)
-				if (titleUpdated) {
-					await this.options.store.persistMetaAndIndex()
-				}
 				this.options.notify()
 			}
 		}

@@ -72,7 +72,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 
 		const committed = await runContextCompression({
@@ -113,7 +112,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({ app: {} } as never, vi.fn())
 
@@ -279,7 +277,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({} as never, vi.fn())
 		const execute = vi.fn()
@@ -358,7 +355,6 @@ describe('context compression', () => {
 			const store = {
 				upsertSessionIndexItem: vi.fn(),
 				persistSession: vi.fn(async () => undefined),
-				persistMetaAndIndex: vi.fn(async () => undefined),
 			}
 			const factory = new MessageFactory({} as never, vi.fn())
 
@@ -397,7 +393,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({} as never, vi.fn())
 
@@ -439,7 +434,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({} as never, vi.fn())
 		const buildMessages = vi.fn(

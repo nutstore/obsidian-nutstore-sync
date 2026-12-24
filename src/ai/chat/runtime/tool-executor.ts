@@ -193,8 +193,8 @@ export class ToolExecutor {
 							},
 							{
 								sessionTitle:
-									this.state.sessionIndex.find((item) => item.id === session.id)
-										?.title || deriveTitle(session),
+									this.state.sessionIndex.get(session.id)?.title ||
+									deriveTitle(session),
 								modalMountTarget: this.getChatModalMountTarget(),
 								signal: effectiveSignal,
 							},

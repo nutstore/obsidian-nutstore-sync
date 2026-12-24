@@ -25,6 +25,12 @@ describe('path classification', () => {
 		['画布/构思-🎨.canvas', 'canvas', true, true],
 		['数据/示例-📘.json', 'vault-json', true, true],
 		[session, 'chat-session', true, false],
+		[
+			'.agents/nutstore-sync/sessions/v2/a/图形🌱.json',
+			'chat-session',
+			true,
+			false,
+		],
 		[meta, 'chat-meta', true, false],
 		[`${config}/community-plugins.json`, 'community-plugins-json', true, false],
 		[`${config}/app.json`, 'config-json', true, false],
@@ -42,6 +48,21 @@ describe('path classification', () => {
 			expect(matchMergeEngine(path, config)).toBeDefined()
 		},
 	)
+
+	it('keeps existing recursive session exclusions across storage versions', () => {
+		const rules = compileFilterRules([
+			{
+				type: 'exclude',
+				expr: '.agents/nutstore-sync/sessions/**',
+				options: { caseSensitive: false },
+			},
+		])
+		expect(isPathIncluded(session, rules)).toBe(false)
+		expect(
+			isPathIncluded('.agents/nutstore-sync/sessions/v2/a/图形🌱.json', rules),
+		).toBe(false)
+		expect(isPathIncluded(meta, rules)).toBe(true)
+	})
 
 	it('recognizes only chat metadata and direct session JSON files', () => {
 		expect(isChatMetaPath(meta)).toBe(true)

@@ -1,7 +1,4 @@
-import {
-	getChatSessionPath,
-	SessionsFileBackend,
-} from '~/ai/chat/session/session-files'
+import { SessionsFileBackend } from '~/ai/chat/session/session-files'
 import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
 import { isRecord } from '~/settings/normalize-local'
 import { localJson } from '~/utils/local-json'
@@ -179,7 +176,7 @@ it.each(['broken', '{"syncPolicy":"unknown"}'])(
 		const path = `${host.manifest.dir}/data.local.json`
 		mem.seedFile(path, invalid)
 		mem.seedFile(
-			getChatSessionPath('ok'),
+			'.agents/nutstore-sync/sessions/ok.json',
 			JSON.stringify({
 				session: {
 					id: 'ok',

@@ -68,7 +68,6 @@ function createPressureState() {
 function createHarness() {
 	const store = {
 		persistSession: vi.fn(async () => undefined),
-		persistMetaAndIndex: vi.fn(async () => undefined),
 		upsertSessionIndexItem: vi.fn(),
 	}
 	return {

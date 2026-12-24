@@ -419,7 +419,6 @@ export async function commitContextCompression({
 	})
 	store.upsertSessionIndexItem(session, deriveTitle(session))
 	await store.persistSession(session)
-	await store.persistMetaAndIndex()
 	return true
 }
 

@@ -247,9 +247,6 @@ export class MessageOps {
 				{ ...timing },
 			]),
 		)
-		const originalSessionIndexPosition = this.state.sessionIndex.findIndex(
-			(item) => item.id === session.id,
-		)
 		const originalSessionUpdatedAt = session.updatedAt
 		const prefix = originalTimeline.slice(0, idx)
 		const suffix = originalTimeline.slice(idx + 1)
@@ -291,13 +288,7 @@ export class MessageOps {
 			originalToolTimings,
 			originalReadVaultPaths: agent.readVaultPaths?.slice(),
 			originalSessionUpdatedAt,
-			originalSessionIndexItem:
-				originalSessionIndexPosition === -1
-					? undefined
-					: {
-							...this.state.sessionIndex[originalSessionIndexPosition],
-						},
-			originalSessionIndexPosition,
+			originalSessionIndexItem: this.state.sessionIndex.get(session.id),
 			prefixLength: prefix.length,
 			suffix,
 		}
@@ -335,30 +326,11 @@ export class MessageOps {
 		)
 		agent.readVaultPaths = transaction.originalReadVaultPaths?.slice()
 		session.updatedAt = transaction.originalSessionUpdatedAt
-		const currentIndexPosition = this.state.sessionIndex.findIndex(
-			(item) => item.id === session.id,
-		)
-		if (transaction.originalSessionIndexItem) {
-			const restored = { ...transaction.originalSessionIndexItem }
-			if (currentIndexPosition === -1) {
-				const position = Math.min(
-					transaction.originalSessionIndexPosition,
-					this.state.sessionIndex.length,
-				)
-				this.state.sessionIndex = [
-					...this.state.sessionIndex.slice(0, position),
-					restored,
-					...this.state.sessionIndex.slice(position),
-				]
-			} else {
-				this.state.sessionIndex = this.state.sessionIndex.slice()
-				this.state.sessionIndex[currentIndexPosition] = restored
-			}
-		} else if (currentIndexPosition !== -1) {
-			this.state.sessionIndex = this.state.sessionIndex.filter(
-				(item) => item.id !== session.id,
-			)
-		}
+		const index = new Map(this.state.sessionIndex)
+		if (transaction.originalSessionIndexItem)
+			index.set(session.id, transaction.originalSessionIndexItem)
+		else index.delete(session.id)
+		this.state.sessionIndex = index
 	}
 
 	async restoreFilesForRecall(operations: ReversibleToolOp[]) {

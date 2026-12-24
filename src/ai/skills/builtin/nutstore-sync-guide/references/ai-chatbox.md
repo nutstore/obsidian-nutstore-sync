@@ -53,13 +53,13 @@ Chat sessions persist as individual JSON files in the vault:
 
 ```text
 .agents/nutstore-sync/
-├── chat-meta.json              # lightweight index of sessions and titles
-└── sessions/<id>.json           # one full ChatSession per file
+└── sessions/v2/<bucket>/<id>.json
 ```
 
-Each session file holds its title alongside the snapshot, so the index can
-always be rebuilt from the files. Because sessions are plain vault files,
-they are grep-able and sync across devices with the same sync feature.
+The first hexadecimal digit of the SHA-256 hash of the session ID selects
+one of sixteen buckets. Each file holds its title alongside the snapshot.
+Chatbox reads titles as the corresponding history rows come into view and
+caches them in memory. Session files sync through the vault sync feature.
 Context can be compressed manually or automatically, and a message can be
 recalled, optionally restoring the file changes it made.
 

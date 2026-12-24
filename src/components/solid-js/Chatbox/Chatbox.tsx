@@ -1228,7 +1228,10 @@ function Chatbox(props: ChatboxProps) {
 			{/* History bottom sheet */}
 			<SessionHistorySheet
 				open={historyOpen()}
-				sessions={props.sessionHistory}
+				sessionIds={props.sessionHistory}
+				metadata={props.sessionHistoryMetadata}
+				onOpen={props.onOpenSessionHistory}
+				onLoadItems={props.onLoadSessionHistoryItems}
 				activeSessionId={props.activeSessionId}
 				activeSessionIsRunning={
 					props.runState !== 'idle' ||

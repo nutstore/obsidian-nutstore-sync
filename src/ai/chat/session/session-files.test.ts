@@ -2,7 +2,10 @@ import type { App } from 'obsidian'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { MemoryVault } from '@test/harness/memory-vault'
 import { exportSessionToMarkdownFile } from '~/ai/chat/messages/export-session'
-import { SessionsFileBackend } from '~/ai/chat/session/session-files'
+import {
+	SessionsFileBackend,
+	getChatSessionPath,
+} from '~/ai/chat/session/session-files'
 import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
 import { decodeChatSessionFromStorage } from '~/ai/chat/session/session-persistence'
 import type { PersistedChatSession } from '~/migrations/versioned-types'
@@ -53,32 +56,18 @@ describe('SessionsFileBackend and session image export', () => {
 		expect(await backend.listSessionIds()).not.toContain(id)
 	})
 
-	it('round-trips chat meta and tolerates a corrupt meta file', async () => {
-		const mem = new MemoryVault({ name: 'CorruptMetaVault' })
-		const app = mem.app as unknown as App
-		const backend = new SessionsFileBackend(app)
-		const meta = { orderedSessionIds: [], sessions: {} }
-
-		await backend.writeMetaFile(meta)
-		expect(await backend.readMetaFile()).toEqual(meta)
-
-		await app.vault.adapter.write('.agents/nutstore-sync/chat-meta.json', '[[[')
-		expect(await backend.readMetaFile()).toBeNull()
-	})
-
-	it('rejects reading and overwriting future-schema session envelopes and meta files', async () => {
+	it('rejects reading and overwriting future-schema session envelopes', async () => {
 		const mem = new MemoryVault({ name: 'FutureSchemaVault' })
 		const app = mem.app as unknown as App
 		const backend = new SessionsFileBackend(app)
 		const id = 'future-未来会话-🌱'
-		const sessionPath = `.agents/nutstore-sync/sessions/${id}.json`
+		const sessionPath = getChatSessionPath(id)
 		const futureSessionJson = JSON.stringify({
 			schemaVersion: 3,
 			session: sessionSnapshot(id),
 			title: '未来格式会话 🌱',
 		})
-		await app.vault.adapter.mkdir('.agents/nutstore-sync/sessions')
-		await app.vault.adapter.write(sessionPath, futureSessionJson)
+		mem.seedFile(sessionPath, futureSessionJson)
 
 		await expect(backend.readSessionFile(id)).rejects.toBeInstanceOf(
 			UnsupportedChatSchemaVersionError,
@@ -91,38 +80,16 @@ describe('SessionsFileBackend and session image export', () => {
 		).rejects.toBeInstanceOf(UnsupportedChatSchemaVersionError)
 		expect(await app.vault.adapter.read(sessionPath)).toBe(futureSessionJson)
 
-		const metaPath = '.agents/nutstore-sync/chat-meta.json'
-		const futureMetaJson = JSON.stringify({
-			schemaVersion: 2,
-			orderedSessionIds: [id],
-			sessions: {},
-		})
-		await app.vault.adapter.write(metaPath, futureMetaJson)
-
-		await expect(backend.readMetaFile()).rejects.toBeInstanceOf(
-			UnsupportedChatSchemaVersionError,
-		)
-		await expect(
-			backend.writeMetaFile({ orderedSessionIds: [], sessions: {} }),
-		).rejects.toBeInstanceOf(UnsupportedChatSchemaVersionError)
-		expect(await app.vault.adapter.read(metaPath)).toBe(futureMetaJson)
-
 		// Transient read error on an existing file must abort writes rather than overwriting.
-		const readSpy = vi
-			.spyOn(app.vault.adapter, 'read')
-			.mockRejectedValue(new Error('transient io failure'))
+		mem.faults.onRead = () => new Error('transient io failure')
 		await expect(
 			backend.writeSessionFile(id, {
 				session: sessionSnapshot(id),
 				title: '不应覆盖',
 			}),
 		).rejects.toThrow('transient io failure')
-		await expect(
-			backend.writeMetaFile({ orderedSessionIds: [], sessions: {} }),
-		).rejects.toThrow('transient io failure')
-		readSpy.mockRestore()
-		expect(await app.vault.adapter.read(sessionPath)).toBe(futureSessionJson)
-		expect(await app.vault.adapter.read(metaPath)).toBe(futureMetaJson)
+		mem.faults.onRead = undefined
+		expect(mem.readTextDirect(sessionPath)).toBe(futureSessionJson)
 	})
 
 	it('exports remote and blob images via browser fetch preserving exact UTF-8 SVG bytes', async () => {

@@ -1,13 +1,12 @@
-import { isAbortError } from '~/utils/abort'
+import { isAbortError, throwIfAborted } from '~/utils/abort'
 import { Notice } from 'obsidian'
+import { runAsyncPool } from '~/utils/async-pool'
 import type {
 	ChatSession,
 	ChatSessionIndexItem,
 	ChatAgentState,
 } from '~/ai/chat/types'
 import type {
-	ChatMetaFile,
-	ChatMetaSessionInfo,
 	ChatSessionFilePayload,
 	ReversibleToolOp,
 } from '~/migrations/versioned-types'
@@ -18,7 +17,6 @@ import type { Selection } from '~/ai/chat/runtime/selection'
 import {
 	SessionFileCorruptError,
 	SessionsFileBackend,
-	getChatSessionPath,
 } from '~/ai/chat/session/session-files'
 import i18n from '~/i18n'
 import {
@@ -44,11 +42,11 @@ export class SessionUnavailableError extends Error {
 export class SessionStore {
 	private static readonly noopReset = () => {}
 	private persistQueues = new Map<string, Promise<void>>()
-	private preservedFutureMeta = new Map<
+	private readonly metadataReads = new Map<
 		string,
-		ChatMetaSessionInfo | undefined
+		Promise<ChatSessionIndexItem>
 	>()
-	private preservedFutureActiveId?: string
+	private readonly unavailableMetadata = new Set<string>()
 	private readonly state: ChatState
 	private readonly selection: Selection
 	private readonly backend: SessionsFileBackend
@@ -72,119 +70,131 @@ export class SessionStore {
 		this.resetSessionExecution = resetSessionExecution
 	}
 
-	private async readMetaFileSafe(): Promise<ChatMetaFile | null> {
-		try {
-			return await this.backend.readMetaFile()
-		} catch (error) {
-			if (error instanceof UnsupportedChatSchemaVersionError) {
-				logger.warn(
-					`Chat meta file uses unsupported future schemaVersion ${error.schemaVersion}; keeping on-disk file untouched`,
-				)
-				return null
-			}
-			throw error
-		}
+	async refreshSessionIds(signal?: AbortSignal) {
+		const listed = await this.backend.listSessionIds(signal)
+		throwIfAborted(signal)
+		const ids = new Set([...listed, ...this.state.loadedSessions.keys()])
+		this.state.sessionIds = [...ids]
+			.filter((id) => !this.state.deletedSessionIds.has(id))
+			.map((id) => ({ id, time: sessionIdTime(id) }))
+			.sort((a, b) => b.time - a.time || b.id.localeCompare(a.id))
+			.map(({ id }) => id)
 	}
 
-	async loadSessionIndex() {
-		const diskIds = new Set(await this.backend.listSessionIds())
-		const meta = await this.readMetaFileSafe()
-		const cachedIndex = buildSessionIndexFromMeta(meta, diskIds)
-		if (cachedIndex) {
-			this.preservedFutureMeta.clear()
-			this.preservedFutureActiveId = undefined
-			this.state.sessionIndex = cachedIndex
-			this.state.activeSessionId =
-				meta?.activeSessionId && diskIds.has(meta.activeSessionId)
-					? meta.activeSessionId
-					: cachedIndex[0]?.id
-			return
-		}
-		await this.reconcileSessionIndex({ diskIds, meta })
+	async loadInitialSession(signal?: AbortSignal) {
+		await this.refreshSessionIds(signal)
+		return this.loadFirstAvailableSession(signal)
 	}
 
-	async loadInitialSession() {
-		await this.loadSessionIndex()
-		const activeSessionId = this.state.activeSessionId
-		if (!activeSessionId) return undefined
-
-		try {
-			return await this.loadSessionById(activeSessionId)
-		} catch (error) {
-			if (!(error instanceof SessionUnavailableError)) throw error
-		}
-
-		await this.reconcileSessionIndex()
-		const fallbackSessionId = this.state.activeSessionId
-		if (!fallbackSessionId) return undefined
-		return this.loadSessionById(fallbackSessionId)
-	}
-
-	private async reconcileSessionIndex(known?: {
-		diskIds: Set<string>
-		meta: ChatMetaFile | null
-	}) {
-		const diskIds =
-			known?.diskIds ?? new Set(await this.backend.listSessionIds())
-		const meta = known ? known.meta : await this.readMetaFileSafe()
-		const preferredOrders = [meta?.orderedSessionIds ?? []]
-		const validItems = new Map<string, ChatSessionIndexItem>()
-		const futureMeta = new Map<string, ChatMetaSessionInfo | undefined>()
-		for (const id of new Set([...preferredOrders.flat(), ...diskIds])) {
-			if (!diskIds.has(id)) continue
+	async loadFirstAvailableSession(signal?: AbortSignal) {
+		for (const id of this.state.sessionIds) {
+			throwIfAborted(signal)
 			try {
-				const payload = await this.backend.readSessionFile(id)
-				const stored = decodeChatSessionFromStorage(payload.session)
-				const { session } = this.rehydrateSession(stored)
-				const cached = meta?.sessions?.[id]
-				validItems.set(id, {
-					id,
-					title: payload.title || cached?.title || i18n.t('chatbox.newChat'),
-					createdAt: cached?.createdAt ?? numberOrZero(session.createdAt),
-					updatedAt: cached?.updatedAt ?? numberOrZero(session.updatedAt),
-					appId: session.appId,
-				})
+				const session = await this.loadSessionByIdUnchecked(id, false)
+				this.state.activeSessionId = id
+				return session
 			} catch (error) {
-				if (error instanceof UnsupportedChatSchemaVersionError) {
-					futureMeta.set(id, meta?.sessions?.[id])
-				}
-				/* skip unreadable/future session files from active index */
+				if (!(error instanceof SessionUnavailableError)) throw error
 			}
 		}
+	}
 
-		this.preservedFutureMeta = futureMeta
-		this.preservedFutureActiveId =
-			meta?.activeSessionId && futureMeta.has(meta.activeSessionId)
-				? meta.activeSessionId
-				: undefined
-		this.state.sessionIndex = [...validItems.values()]
-		const preferredActive = [meta?.activeSessionId]
-		this.state.activeSessionId =
-			preferredActive.find((id): id is string => !!id && validItems.has(id)) ??
-			this.state.sessionIndex[0]?.id
-		await this.persistMetaAndIndex()
+	async loadHistoryItems(ids: string[], signal?: AbortSignal) {
+		const reads = new Map<string, Promise<ChatSessionIndexItem>>()
+		const entries: ChatSessionIndexItem[] = []
+		try {
+			await runAsyncPool(
+				ids,
+				async (id) => {
+					throwIfAborted(signal)
+					if (
+						this.state.sessionIndex.has(id) ||
+						this.state.deletedSessionIds.has(id) ||
+						this.unavailableMetadata.has(id) ||
+						this.metadataReads.has(id)
+					)
+						return
+					const read = this.readHistoryItem(id)
+					reads.set(id, read)
+					this.metadataReads.set(id, read)
+					try {
+						return await read
+					} catch (error) {
+						if (isAbortError(error)) throw error
+						if (this.metadataReads.get(id) === read)
+							this.unavailableMetadata.add(id)
+					}
+				},
+				(item) => {
+					if (item) entries.push(item)
+				},
+				{ concurrency: 4, signal },
+			)
+			const added = entries.filter(
+				({ id }) =>
+					this.metadataReads.get(id) === reads.get(id) &&
+					!this.state.deletedSessionIds.has(id) &&
+					!this.state.sessionIndex.has(id),
+			)
+			if (!added.length) return false
+			const next = new Map(this.state.sessionIndex)
+			for (const item of added) next.set(item.id, item)
+			this.state.sessionIndex = next
+			return true
+		} finally {
+			for (const [id, read] of reads)
+				if (this.metadataReads.get(id) === read) this.metadataReads.delete(id)
+		}
+	}
+
+	retryUnavailableHistoryItems() {
+		this.unavailableMetadata.clear()
+	}
+
+	invalidateHistoryItem(id: string) {
+		const pending = this.metadataReads.delete(id)
+		const unavailable = this.unavailableMetadata.delete(id)
+		if (!this.state.sessionIndex.has(id)) {
+			if (pending || unavailable)
+				this.state.sessionIndex = new Map(this.state.sessionIndex)
+			return pending || unavailable
+		}
+		const next = new Map(this.state.sessionIndex)
+		next.delete(id)
+		this.state.sessionIndex = next
+		return true
+	}
+
+	private async readHistoryItem(id: string): Promise<ChatSessionIndexItem> {
+		const { title, session } = await this.backend.readSessionEnvelope(id)
+		if (
+			!('id' in session) ||
+			session.id !== id ||
+			!('createdAt' in session) ||
+			typeof session.createdAt !== 'number' ||
+			!Number.isFinite(session.createdAt) ||
+			!('updatedAt' in session) ||
+			typeof session.updatedAt !== 'number' ||
+			!Number.isFinite(session.updatedAt)
+		)
+			throw new Error(`Invalid chat session metadata: ${id}`)
+		return {
+			id,
+			title: title || i18n.t('chatbox.newChat'),
+			createdAt: session.createdAt,
+			updatedAt: session.updatedAt,
+			appId:
+				'appId' in session && typeof session.appId === 'string'
+					? session.appId
+					: undefined,
+		}
 	}
 
 	async loadSessionById(sessionId: string) {
-		try {
-			return await this.loadSessionByIdUnchecked(sessionId)
-		} catch (error) {
-			if (!(error instanceof SessionUnavailableError)) throw error
-			if (!(error.cause instanceof UnsupportedChatSchemaVersionError)) {
-				try {
-					await this.reconcileSessionIndex()
-				} catch (reconcileError) {
-					logger.warn(
-						`Failed to reconcile unavailable chat session ${sessionId}`,
-						reconcileError,
-					)
-				}
-			}
-			throw error
-		}
+		return this.loadSessionByIdUnchecked(sessionId)
 	}
 
-	private async loadSessionByIdUnchecked(sessionId: string) {
+	private async loadSessionByIdUnchecked(sessionId: string, report = true) {
 		const cached = this.state.loadedSessions.get(sessionId)
 		if (cached) {
 			return cached
@@ -194,24 +204,27 @@ export class SessionStore {
 		try {
 			payload = await this.backend.readSessionFile(sessionId)
 		} catch (error) {
+			if (isAbortError(error)) throw error
 			if (error instanceof UnsupportedChatSchemaVersionError) {
-				new Notice(
-					i18n.t('chatbox.errors.unsupportedSessionSchemaVersion', {
-						path: getChatSessionPath(sessionId),
-					}),
-					10000,
-				)
+				if (report)
+					new Notice(
+						i18n.t('chatbox.errors.unsupportedSessionSchemaVersion', {
+							path: sessionId,
+						}),
+						10000,
+					)
 				throw new SessionUnavailableError(sessionId, {
 					cause: error,
 				})
 			}
 			if (error instanceof SessionFileCorruptError) {
-				new Notice(
-					i18n.t('chatbox.errors.corruptSessionFile', {
-						path: error.filePath,
-					}),
-					10000,
-				)
+				if (report)
+					new Notice(
+						i18n.t('chatbox.errors.corruptSessionFile', {
+							path: error.filePath,
+						}),
+						10000,
+					)
 				throw new SessionUnavailableError(sessionId, {
 					cause: error,
 				})
@@ -225,12 +238,13 @@ export class SessionStore {
 			try {
 				stored = decodeChatSessionFromStorage(payload.session)
 			} catch (error) {
-				new Notice(
-					i18n.t('chatbox.errors.corruptSessionFile', {
-						path: getChatSessionPath(sessionId),
-					}),
-					10000,
-				)
+				if (report)
+					new Notice(
+						i18n.t('chatbox.errors.corruptSessionFile', {
+							path: sessionId,
+						}),
+						10000,
+					)
 				throw new SessionUnavailableError(sessionId, { cause: error })
 			}
 			embeddedTitle = payload.title
@@ -245,26 +259,25 @@ export class SessionStore {
 			// through the same boundary as decoding failures.
 			rehydrated = this.rehydrateSession(stored)
 		} catch (error) {
-			new Notice(
-				i18n.t(
-					error instanceof UnsupportedChatSchemaVersionError
-						? 'chatbox.errors.unsupportedSessionSchemaVersion'
-						: 'chatbox.errors.corruptSessionFile',
-					{
-						path: getChatSessionPath(sessionId),
-					},
-				),
-				10000,
-			)
+			if (report)
+				new Notice(
+					i18n.t(
+						error instanceof UnsupportedChatSchemaVersionError
+							? 'chatbox.errors.unsupportedSessionSchemaVersion'
+							: 'chatbox.errors.corruptSessionFile',
+						{
+							path: sessionId,
+						},
+					),
+					10000,
+				)
 			throw new SessionUnavailableError(sessionId, { cause: error })
 		}
 		const { session, changed } = rehydrated
 		this.resetSessionExecution(sessionId, session)
 		this.state.loadedSessions.set(sessionId, session)
 
-		const existing = this.state.sessionIndex.find(
-			(item) => item.id === sessionId,
-		)
+		const existing = this.state.sessionIndex.get(sessionId)
 		const freshTitle =
 			embeddedTitle && embeddedTitle !== i18n.t('chatbox.newChat')
 				? embeddedTitle
@@ -273,10 +286,8 @@ export class SessionStore {
 					: deriveTitle(session)
 		this.upsertSessionIndexItem(session, freshTitle)
 
-		if (changed || !payload || !embeddedTitle) {
+		if (changed || (!embeddedTitle && freshTitle !== i18n.t('chatbox.newChat')))
 			await this.persistSession(session)
-			await this.persistMetaAndIndex()
-		}
 		return session
 	}
 
@@ -316,53 +327,18 @@ export class SessionStore {
 		await write
 	}
 
-	async persistMetaAndIndex() {
-		const sessions: ChatMetaFile['sessions'] = {}
-		const orderedIds = new Set<string>()
-		for (const item of this.state.sessionIndex) {
-			orderedIds.add(item.id)
-			sessions[item.id] = {
-				title: item.title,
-				createdAt: item.createdAt,
-				updatedAt: item.updatedAt,
-				appId: item.appId,
-			}
-		}
-		let activeSessionId = this.state.activeSessionId
-		for (const [id, info] of this.preservedFutureMeta) {
-			if (this.state.deletedSessionIds.has(id) || orderedIds.has(id)) continue
-			orderedIds.add(id)
-			if (info) sessions[id] = info
-			if (id === this.preservedFutureActiveId) activeSessionId ??= id
-		}
-		const meta: ChatMetaFile = {
-			activeSessionId,
-			orderedSessionIds: [...orderedIds],
-			sessions,
-		}
-		try {
-			await this.backend.writeMetaFile(meta)
-		} catch (error) {
-			if (error instanceof UnsupportedChatSchemaVersionError) {
-				logger.warn(
-					`Skipped overwriting chat meta file with unsupported future schemaVersion ${error.schemaVersion}`,
-				)
-				return
-			}
-			throw error
-		}
-	}
-
 	async deleteSession(sessionId: string) {
 		this.state.deletedSessionIds.add(sessionId)
 		await this.persistQueues.get(sessionId)?.catch(() => undefined)
 		await this.backend.deleteSessionFile(sessionId)
+		this.state.sessionIds = this.state.sessionIds.filter(
+			(id) => id !== sessionId,
+		)
+		this.invalidateHistoryItem(sessionId)
 	}
 
 	private getIndexedTitle(session: ChatSession): string | undefined {
-		const title = this.state.sessionIndex.find(
-			(item) => item.id === session.id,
-		)?.title
+		const title = this.state.sessionIndex.get(session.id)?.title
 		if (title && title !== i18n.t('chatbox.newChat')) {
 			return title
 		}
@@ -516,63 +492,33 @@ export class SessionStore {
 		if (this.state.deletedSessionIds.has(session.id)) {
 			return
 		}
-		const existingTitle =
-			this.state.sessionIndex.find((e) => e.id === session.id)?.title ??
-			i18n.t('chatbox.newChat')
+		const existingTitle = this.state.sessionIndex.get(session.id)?.title
 		const item: ChatSessionIndexItem = {
 			id: session.id,
-			title: title ?? existingTitle,
+			title: title ?? existingTitle ?? i18n.t('chatbox.newChat'),
 			createdAt: session.createdAt,
 			updatedAt: session.updatedAt,
 			appId: session.appId,
 		}
-		const existingIndex = this.state.sessionIndex.findIndex(
-			(entry) => entry.id === session.id,
+		this.state.sessionIndex = new Map(this.state.sessionIndex).set(
+			session.id,
+			item,
 		)
-		if (existingIndex === -1) {
-			this.state.sessionIndex = prepend
-				? [item, ...this.state.sessionIndex]
-				: [...this.state.sessionIndex, item]
-			return
+		if (prepend) {
+			this.state.sessionIds = [
+				session.id,
+				...this.state.sessionIds.filter((id) => id !== session.id),
+			]
+		} else if (!this.state.sessionIds.includes(session.id)) {
+			this.state.sessionIds = [...this.state.sessionIds, session.id]
 		}
-
-		const nextIndex = this.state.sessionIndex.slice()
-		nextIndex[existingIndex] = item
-		if (prepend && existingIndex > 0) {
-			nextIndex.splice(existingIndex, 1)
-			nextIndex.unshift(item)
-		}
-		this.state.sessionIndex = nextIndex
 	}
 }
 
-function numberOrZero(value: unknown): number {
-	return typeof value === 'number' && Number.isFinite(value) ? value : 0
-}
+const uuidV7Session =
+	/^(?:session-)?([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
 
-function buildSessionIndexFromMeta(
-	meta: ChatMetaFile | null,
-	diskIds: Set<string>,
-): ChatSessionIndexItem[] | null {
-	if (!meta || meta.orderedSessionIds.length !== diskIds.size) return null
-
-	const indexedIds = new Set<string>()
-	const items: ChatSessionIndexItem[] = []
-	for (const id of meta.orderedSessionIds) {
-		const info = meta.sessions[id]
-		if (
-			!diskIds.has(id) ||
-			indexedIds.has(id) ||
-			!info ||
-			typeof info.title !== 'string' ||
-			!Number.isFinite(info.createdAt) ||
-			!Number.isFinite(info.updatedAt)
-		) {
-			return null
-		}
-		indexedIds.add(id)
-		items.push({ id, ...info })
-	}
-
-	return Object.keys(meta.sessions).length === diskIds.size ? items : null
+function sessionIdTime(id: string) {
+	const match = uuidV7Session.exec(id)
+	return match ? Number.parseInt(match[1] + match[2], 16) : 0
 }

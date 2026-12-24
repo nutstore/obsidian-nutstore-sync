@@ -18,7 +18,8 @@ export interface SessionRuntimeState {
 export class ChatState {
 	readonly loadedSessions = new Map<string, ChatSession>()
 	readonly autoApproveRequestsBySessionId = new Map<string, Set<string>>()
-	sessionIndex: ChatSessionIndexItem[] = []
+	sessionIds: string[] = []
+	sessionIndex: ReadonlyMap<string, ChatSessionIndexItem> = new Map()
 	readonly deletedSessionIds = new Set<string>()
 	activeSessionId?: string
 	readonly runtimeBySessionId = new Map<string, SessionRuntimeState>()

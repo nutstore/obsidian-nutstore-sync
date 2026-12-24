@@ -33,7 +33,6 @@ function createHarness(
 	const runtimeStates = new RuntimeStates(state)
 	const store = {
 		persistSession: vi.fn(async () => undefined),
-		persistMetaAndIndex: vi.fn(async () => undefined),
 		upsertSessionIndexItem: vi.fn(),
 	}
 	let messageNumber = 0
@@ -524,7 +523,6 @@ describe('SessionProcessor master turn worker', () => {
 			originalOperations: {},
 			originalToolTimings: {},
 			originalSessionUpdatedAt: session.updatedAt,
-			originalSessionIndexPosition: -1,
 			prefixLength: 1,
 			suffix: [],
 		}
@@ -602,7 +600,6 @@ describe('SessionProcessor master turn worker', () => {
 			originalOperations: {},
 			originalToolTimings: {},
 			originalSessionUpdatedAt: session.updatedAt,
-			originalSessionIndexPosition: -1,
 			prefixLength: 1,
 			suffix: [suffix],
 		}
@@ -662,7 +659,6 @@ describe('SessionProcessor master turn worker', () => {
 			originalOperations: {},
 			originalToolTimings: {},
 			originalSessionUpdatedAt: session.updatedAt,
-			originalSessionIndexPosition: -1,
 			prefixLength: 1,
 			suffix: [suffix],
 		}

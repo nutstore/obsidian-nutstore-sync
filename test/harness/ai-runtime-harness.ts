@@ -142,7 +142,6 @@ export function createAIRuntimeHarness(options: AIRuntimeHarnessOptions = {}) {
 	)
 	const store = {
 		persistSession,
-		persistMetaAndIndex: vi.fn(async () => undefined),
 		upsertSessionIndexItem: vi.fn(),
 	} as unknown as SessionStore
 
