@@ -223,9 +223,8 @@ export async function updateMtimeInRecord(options: {
 							!remote ||
 							local.isDir ||
 							remote.isDir ||
-							(!task.usedFallbackUpload &&
-								(!remote.etag ||
-									remote.etag !== task.options.expectedRemoteEtag))
+							!remote.etag ||
+							remote.etag !== task.options.expectedRemoteEtag
 						) {
 							return {
 								kind: 'move',
@@ -233,23 +232,6 @@ export async function updateMtimeInRecord(options: {
 								localPath,
 							}
 						}
-						if (task.usedFallbackUpload) {
-							const digest = await computeFileBase(
-								vault,
-								syncRecord,
-								localPath,
-								local.size,
-								shouldStoreBase(localPath, vault.configDir),
-								largeFileHashMutex,
-							)
-							return {
-								kind: 'move',
-								fromLocalPath: task.fromLocalPath,
-								localPath,
-								nextRecord: buildRecord(local, remote, digest),
-							}
-						}
-
 						const expected = task.expectedLocalStat
 						const editedDuringMove =
 							!local.isDir &&

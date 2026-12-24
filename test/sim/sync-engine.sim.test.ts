@@ -1419,6 +1419,38 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		expect(await world.syncRecord.getRecord('new.md')).toBeDefined()
 	})
 
+	it.each([405, 501])(
+		'keeps the source and retries MOVE after HTTP %i',
+		async (status) => {
+			const world = createSyncWorld()
+			world.vault.seedFile('old.md', 'original')
+			await runSync(world)
+			const before = await world.syncRecord.getRecord('old.md')
+			expect(before).toBeDefined()
+			world.vault.moveDirect('old.md', 'new.md')
+			const start = world.remote.mutatingOps.length
+			world.remote.addFault({
+				op: 'move',
+				error: { status, message: 'MOVE rejected' },
+			})
+
+			expect((await runSync(world)).failedCount).toBe(1)
+			expect(world.remote.mutatingOps.slice(start).map(({ op }) => op)).toEqual(
+				['move'],
+			)
+			expect(await world.syncRecord.getRecord('old.md')).toEqual(before)
+			expect(await world.syncRecord.getRecord('new.md')).toBeUndefined()
+
+			world.remote.clearFaults()
+			expect((await runSync(world)).failedCount).toBe(0)
+			expect(world.remote.mutatingOps.slice(start).map(({ op }) => op)).toEqual(
+				['move', 'move'],
+			)
+			expect(await world.syncRecord.getRecord('old.md')).toBeUndefined()
+			expect(await world.syncRecord.getRecord('new.md')).toBeDefined()
+		},
+	)
+
 	it('never deletes a source folder when a MoveRemoteTask is cancelled by user selection or fails at runtime', async () => {
 		const world = createSyncWorld({ policy: SyncPolicy.TwoWay })
 		world.vault.seedFile('old-dir🌱/note.md', 'precious-content')
