@@ -53,6 +53,7 @@ describe('optimizeTasksForExecution', () => {
 			...sharedDeps,
 			fromLocalPath: '旧目录 🌿/保留 📘.md',
 			fromRemotePath: '/sync/旧目录 🌿/保留 📘.md',
+			expectedRemoteEtag: null,
 			localPath: '新位置 🌱/保留 📘.md',
 			remotePath: '/sync/新位置 🌱/保留 📘.md',
 		})

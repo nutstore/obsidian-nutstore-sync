@@ -6,6 +6,7 @@ import {
 	type ResolutionStrategy,
 } from '../tasks/conflict-resolve.task'
 import { SkippedTaskReasonOptions } from '../tasks/skipped.task'
+import type { MoveRemoteTaskOptions } from '../tasks/move-remote.task'
 import { BaseTask } from '../tasks/task.interface'
 
 export interface SyncDecisionSettings {
@@ -25,12 +26,14 @@ export interface TaskOptions {
 	isDir?: boolean
 }
 
-export interface MoveRemoteTaskOptionsInput extends TaskOptions {
-	fromLocalPath: string
-	fromRemotePath: string
-	/** Verified local snapshot matching the moved remote bytes during planning. */
-	expectedLocalStat?: Extract<StatModel, { isDir: false }>
-}
+export type MoveRemoteTaskOptionsInput = TaskOptions &
+	Pick<
+		MoveRemoteTaskOptions,
+		| 'fromLocalPath'
+		| 'fromRemotePath'
+		| 'expectedLocalStat'
+		| 'expectedRemoteEtag'
+	>
 
 export interface ConflictTaskOptions extends TaskOptions {
 	record?: SyncRecordItem

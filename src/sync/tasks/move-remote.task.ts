@@ -14,6 +14,7 @@ import {
 export interface MoveRemoteTaskOptions extends BaseTaskOptions {
 	fromLocalPath: string
 	fromRemotePath: string
+	expectedRemoteEtag: string | null
 	/** Verified local snapshot matching the moved remote bytes during planning. */
 	expectedLocalStat?: Extract<StatModel, { isDir: false }>
 }

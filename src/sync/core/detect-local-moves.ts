@@ -21,6 +21,7 @@ export interface AddedLocalFileCandidate {
 export interface MatchedLocalFileMove {
 	fromPath: string
 	toPath: string
+	expectedRemoteEtag: string | null
 	/** Verified local snapshot matching the moved remote bytes at decision time. */
 	expectedLocal: Extract<StatModel, { isDir: false }>
 }
@@ -132,12 +133,14 @@ export async function resolveLocalFileMoves(
 					if (!added.has(toPath)) continue
 					const fromPath = buckets.get(keyOf(destination))?.pop()
 					if (!fromPath) continue
+					const expectedRemoteEtag = removed.get(fromPath)?.remote.etag ?? null
 					removed.delete(fromPath)
 					added.delete(toPath)
 					moves.push({
 						fromPath,
 						toPath,
 						expectedLocal: local,
+						expectedRemoteEtag,
 					})
 					input.logger.debug({
 						reason: 'detected local file move',
@@ -181,6 +184,7 @@ export async function resolveAndAppendMoveTasks(
 				remotePath: move.toPath,
 				remoteBaseDir,
 				expectedLocalStat: move.expectedLocal,
+				expectedRemoteEtag: move.expectedRemoteEtag,
 			}),
 		)
 	}

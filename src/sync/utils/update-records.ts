@@ -216,7 +216,17 @@ export async function updateMtimeInRecord(options: {
 
 					if (task instanceof MoveRemoteTask) {
 						const previousRecord = records.get(task.fromLocalPath)
-						if (!local || !remote || local.isDir || remote.isDir) {
+						// Nutstore ignores If-Match on MOVE but preserves the source ETag.
+						// Without a match, leave the destination for a fresh comparison.
+						if (
+							!local ||
+							!remote ||
+							local.isDir ||
+							remote.isDir ||
+							(!task.usedFallbackUpload &&
+								(!remote.etag ||
+									remote.etag !== task.options.expectedRemoteEtag))
+						) {
 							return {
 								kind: 'move',
 								fromLocalPath: task.fromLocalPath,
@@ -320,6 +330,7 @@ export async function updateMtimeInRecord(options: {
 					records.delete(update.fromLocalPath)
 					if (update.nextRecord)
 						records.set(update.localPath, update.nextRecord)
+					else records.delete(update.localPath)
 					break
 				case 'removeRecursive':
 					for (const [k, record] of records) {

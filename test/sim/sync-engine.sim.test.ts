@@ -14,7 +14,12 @@ import {
 	vi,
 } from 'vitest'
 import { statRemotePath } from '~/api/webdav'
-import { onEndSync, onSyncError, onSyncPreparationProgress } from '~/events'
+import {
+	onEndSync,
+	onStartSync,
+	onSyncError,
+	onSyncPreparationProgress,
+} from '~/events'
 import type NutstorePlugin from '~/index'
 import { baseBlobKV, syncRecordKV } from '~/migrations/lsm/sync/baseline'
 import type { GlobFilterRule } from '~/migrations/versioned-types'
@@ -1384,6 +1389,34 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				)!,
 			),
 		).toBe('protected-local-v2')
+	})
+
+	it('recompares a moved file when the remote source changed after planning', async () => {
+		const world = createSyncWorld()
+		world.vault.seedFile('old.md', 'local')
+		await runSync(world)
+		expect(await world.syncRecord.getRecord('old.md')).toBeDefined()
+		world.vault.moveDirect('old.md', 'new.md')
+		const sub = onStartSync().subscribe(() => {
+			world.remote.seedFile(REMOTE_BASE_DIR + 'old.md', 'cloud')
+		})
+		try {
+			expect((await runSync(world)).failedCount).toBe(0)
+		} finally {
+			sub.unsubscribe()
+		}
+		expect(world.remote.mutatingOps.some((op) => op.op === 'move')).toBe(true)
+		expect(await world.syncRecord.getRecord('old.md')).toBeUndefined()
+		expect(await world.syncRecord.getRecord('new.md')).toBeUndefined()
+		expect(world.vault.readTextDirect('new.md')).toBe('local')
+		expect(
+			decoder.decode(world.remote.readBytesDirect(REMOTE_BASE_DIR + 'new.md')),
+		).toBe('cloud')
+
+		expect((await runSync(world)).failedCount).toBe(0)
+		expect(world.vault.readTextDirect('new.md')).toBe('cloud')
+		expect(Object.values(toTextSnapshot(world.files()))).toContain('local')
+		expect(await world.syncRecord.getRecord('new.md')).toBeDefined()
 	})
 
 	it('never deletes a source folder when a MoveRemoteTask is cancelled by user selection or fails at runtime', async () => {

@@ -95,6 +95,7 @@ const moveRemote = (from: string, to: string) =>
 		...options(to),
 		fromLocalPath: from,
 		fromRemotePath: from,
+		expectedRemoteEtag: null,
 	})
 const skipped = (path: string) =>
 	new SkippedTask({
