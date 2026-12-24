@@ -1,16 +1,9 @@
-import type NutstorePlugin from '~/index'
-import GlobMatch, {
-	compileFilterRules,
-	type GlobFilterRule,
-	type GlobMatchOptions,
-	isPathIncluded,
-	isVoidGlobMatchOptions,
-} from './glob-match'
-import {
-	REMOTE_SYNC_CACHE_DIR,
-	REMOTE_SYNC_CACHE_FILENAME,
-	getSyncCacheLocalPath,
-} from './sync-cache-file'
+import { APP_PERMISSIONS_FILE, APP_ROOT_DIR } from '~/ai/apps/paths'
+import type {
+	GlobFilterRule,
+	GlobMatchOptions,
+} from '~/migrations/versioned-types'
+import GlobMatch, { isVoidGlobMatchOptions } from './glob-match'
 
 export type ConfigDirSyncMode = 'none' | 'bookmarks' | 'all'
 
@@ -24,61 +17,58 @@ export interface ConfigDirFilterRuleInput {
 	rules: GlobFilterRule[]
 }
 
+export const CONFLICT_STAGING_GLOB = '**/*.nutstore-sync-*.download'
+
+const APP_PERMISSIONS_SYNC_EXCLUSION_GLOB = `**/${APP_ROOT_DIR}/*/${APP_PERMISSIONS_FILE}`
+
+const GLOBAL_SYSTEM_EXCLUSION_GLOBS = [
+	// Other devices can use a different hidden configuration folder.
+	APP_PERMISSIONS_SYNC_EXCLUSION_GLOB,
+	`${APP_PERMISSIONS_SYNC_EXCLUSION_GLOB}/**`,
+] as const
+
 const CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES = [
 	'plugins/**/node_modules',
 	'plugins/**/.git',
 	'plugins/**/.pnpm-store',
 	'plugins/nutstore-sync/data.local.json',
-	`${REMOTE_SYNC_CACHE_DIR}/${REMOTE_SYNC_CACHE_FILENAME}`,
 	'workspace',
 	'workspace.json',
+	'workspace-mobile.json',
 ] as const
 
-function makeCaseSensitiveRule(
+function makeSystemExclusionRule(
 	expr: string,
 	type: 'include' | 'exclude' = 'exclude',
 ): GlobFilterRule {
-	return { expr, options: { caseSensitive: true }, type }
+	return { expr, options: { caseSensitive: false }, type }
 }
 
 export function getConfigDirSystemTraversalRules(
 	configDir: string,
 ): GlobMatchOptions[] {
-	return CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.map((suffix) =>
-		makeCaseSensitiveRule(`${configDir}/${suffix}`),
-	)
+	return [
+		...CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.map((suffix) =>
+			makeSystemExclusionRule(`${configDir}/${suffix}`),
+		),
+		...GLOBAL_SYSTEM_EXCLUSION_GLOBS.map((glob) =>
+			makeSystemExclusionRule(glob),
+		),
+	]
 }
 
 export function getConfigDirSystemFilterRules(
 	configDir: string,
 ): GlobFilterRule[] {
-	return CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.flatMap((suffix) => [
-		makeCaseSensitiveRule(`${configDir}/${suffix}`),
-		makeCaseSensitiveRule(`${configDir}/${suffix}/**`),
-	])
-}
-
-/**
- * The remote traversal cache is implementation state, but its current remote
- * location is inside the vault config directory. Respect the config-directory
- * sync mode and the user's own filter rules before accessing it.
- *
- * System filter rules are intentionally not considered here: they prevent the
- * cache file from being synchronized as user content, while this check decides
- * whether the cache service may access its dedicated remote storage.
- */
-export function shouldUseRemoteTraversalCache(
-	configDir: string,
-	mode: ConfigDirSyncMode,
-	filterRules: ConfigDirFilterRuleInput,
-): boolean {
-	if (mode !== 'all') {
-		return false
-	}
-	return isPathIncluded(
-		getSyncCacheLocalPath(configDir),
-		compileFilterRules(filterRules.rules),
-	)
+	return [
+		...CONFIG_DIR_SYSTEM_EXCLUSION_SUFFIXES.flatMap((suffix) => [
+			makeSystemExclusionRule(`${configDir}/${suffix}`),
+			makeSystemExclusionRule(`${configDir}/${suffix}/**`),
+		]),
+		...GLOBAL_SYSTEM_EXCLUSION_GLOBS.map((glob) =>
+			makeSystemExclusionRule(glob),
+		),
+	]
 }
 
 /**
@@ -115,7 +105,7 @@ export function computeEffectiveFilterRulesFromParts(
 
 	if (mode === 'none') {
 		rules.push({
-			expr: configDir,
+			expr: `/${configDir}`,
 			options: { caseSensitive: false },
 			type: 'exclude',
 		})
@@ -142,45 +132,14 @@ export function computeEffectiveFilterRulesFromParts(
 	// mode === 'all': no additional rules — configDir traversed freely
 
 	// System hard-exclusions come last so they always win (highest priority).
-	rules.push(...getConfigDirSystemFilterRules(configDir))
+	rules.push(
+		makeSystemExclusionRule(CONFLICT_STAGING_GLOB),
+		...getConfigDirSystemFilterRules(configDir),
+	)
 
 	return {
 		rules,
 		configDir,
 		configDirSyncMode: mode,
 	}
-}
-
-/**
- * Returns true if `path` points to a file or folder inside this plugin's own
- * directory `<configDir>/plugins/nutstore-sync/` (or that directory itself).
- *
- * The plugin must never delete its own files during sync — when the remote
- * vault simply does not have the plugin installed, the local plugin files
- * should be preserved, not removed. Used by mirror deciders to short-circuit
- * self-deletion.
- */
-export function isPluginSelfPath(path: string, configDir: string): boolean {
-	const pluginDir = `${configDir}/plugins/nutstore-sync`
-	return path === pluginDir || path.startsWith(`${pluginDir}/`)
-}
-
-/**
- * Computes the effective exclusion/inclusion filter rules by merging the
- * user's stored rules with the system-managed configDir rules derived from
- * the current configDirSyncMode setting.
- *
- * Does NOT modify plugin.settings — returns a new rule set for use at
- * sync time only.
- */
-export function computeEffectiveFilterRules(
-	plugin: NutstorePlugin,
-): EffectiveFilterRules {
-	const configDir = plugin.app.vault.configDir
-	const mode: ConfigDirSyncMode = plugin.settings.configDirSyncMode ?? 'none'
-	return computeEffectiveFilterRulesFromParts(
-		configDir,
-		mode,
-		plugin.settings.filterRules,
-	)
 }

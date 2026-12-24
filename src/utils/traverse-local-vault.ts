@@ -1,76 +1,90 @@
-import { normalizePath, Vault } from 'obsidian'
-import { SyncScope, type ScanSnapshot } from '~/sync/scope'
+import { normalizePath, type Vault } from 'obsidian'
+import type { StatModel } from '~/migrations/versioned-types'
+import { SyncScope, type ScanIssue, type ScanSnapshot } from '~/sync/scope'
 import { isAbortError } from './abort'
+import { runAsyncPool, type AsyncPoolOptions } from './async-pool'
 import { LocalScanError } from './local-scan-error'
 import { getConfigDirSystemTraversalRules } from './config-dir-rules'
 import GlobMatch from './glob-match'
 import { statVaultItem } from './stat-vault-item'
 
+export type TraverseLocalVaultOptions = AsyncPoolOptions
+
+type ScanTask =
+	| { kind: 'list'; path: string; root: boolean }
+	| { kind: 'stat'; path: string; isDir: boolean }
+
+type ScanResult =
+	| { kind: 'listed'; items: Awaited<ReturnType<Vault['adapter']['list']>> }
+	| { kind: 'excluded'; path: string }
+	| { kind: 'stat'; stat: StatModel }
+	| { kind: 'issue'; issue: ScanIssue }
+
 export async function traverseLocalVault(
 	vault: Vault,
 	from: string,
-	scope = new SyncScope(),
+	scope = new SyncScope([], vault.configDir),
+	options?: TraverseLocalVaultOptions,
 ): Promise<ScanSnapshot> {
 	const entries: ScanSnapshot['entries'] = []
 	const issues: ScanSnapshot['issues'] = []
-	const q = [from]
 	const ignores = getConfigDirSystemTraversalRules(vault.configDir).map(
 		(rule) => new GlobMatch(rule.expr, rule.options),
 	)
-	const included = (path: string, isDir: boolean) => {
-		if (
-			!scope.includes(path, isDir) ||
-			ignores.some((rule) => rule.test(path))
-		) {
-			scope.protect(path)
-			return false
-		}
-		return true
-	}
-	const report = (path: string, operation: 'list' | 'stat', cause: unknown) => {
-		if (isAbortError(cause)) throw cause
-		const issue = { path, operation, cause }
-		issues.push(issue)
-		scope.report(issue)
-	}
 
-	while (q.length > 0) {
-		await Promise.all(
-			q.splice(0).map(async (current) => {
-				const folderPath = normalizePath(current)
-				let listed: Awaited<ReturnType<typeof vault.adapter.list>>
+	await runAsyncPool<ScanTask, ScanResult>(
+		[{ kind: 'list', path: from, root: true }],
+		async (task) => {
+			const path = normalizePath(task.path)
+			if (task.kind === 'list') {
 				try {
-					listed = await vault.adapter.list(folderPath)
-				} catch (error) {
-					if (isAbortError(error)) throw error
-					if (current === from)
-						throw new LocalScanError(folderPath, { cause: error })
-					report(folderPath, 'list', error)
-					return
+					return { kind: 'listed', items: await vault.adapter.list(path) }
+				} catch (cause) {
+					if (isAbortError(cause)) throw cause
+					if (task.root) throw new LocalScanError(path, { cause })
+					return { kind: 'issue', issue: { path, operation: 'list', cause } }
 				}
-				await Promise.all(
-					[
-						...listed.files.map((path) => ({ path, isDir: false })),
-						...listed.folders.map((path) => ({ path, isDir: true })),
-					].map(async ({ path: rawPath, isDir }) => {
-						const path = normalizePath(rawPath)
-						if (!included(path, isDir)) return
-						let stat
-						try {
-							stat = await statVaultItem(vault, path)
-							if (!stat)
-								throw new Error(`Listed entry has no metadata: '${path}'`)
-						} catch (error) {
-							report(path, 'stat', error)
-							return
-						}
-						entries.push(stat)
-						if (stat.isDir) q.push(path)
-					}),
-				)
-			}),
-		)
-	}
+			}
+			if (
+				!scope.includes(path, task.isDir) ||
+				ignores.some((rule) => rule.test(path))
+			) {
+				return { kind: 'excluded', path }
+			}
+			try {
+				const stat = await statVaultItem(vault, path)
+				if (!stat) throw new Error(`Listed entry has no metadata: '${path}'`)
+				return { kind: 'stat', stat }
+			} catch (cause) {
+				if (isAbortError(cause)) throw cause
+				return { kind: 'issue', issue: { path, operation: 'stat', cause } }
+			}
+		},
+		(result, enqueue) => {
+			switch (result.kind) {
+				case 'listed':
+					for (const path of result.items.files)
+						enqueue({ kind: 'stat', path, isDir: false })
+					for (const path of result.items.folders)
+						enqueue({ kind: 'stat', path, isDir: true })
+					break
+				case 'excluded':
+					scope.protect(result.path)
+					break
+				case 'stat':
+					entries.push(result.stat)
+					if (result.stat.isDir) {
+						enqueue({ kind: 'list', path: result.stat.path, root: false })
+					}
+					break
+				case 'issue':
+					issues.push(result.issue)
+					scope.report(result.issue)
+					break
+			}
+		},
+		options,
+	)
 	return {
 		entries: entries.filter((stat) => scope.includes(stat.path, stat.isDir)),
 		issues,

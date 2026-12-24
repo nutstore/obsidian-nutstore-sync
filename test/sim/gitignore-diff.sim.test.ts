@@ -4,11 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import * as fc from 'fast-check'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import {
-	compileFilterRules,
-	isPathIncluded,
-	type GlobFilterRule,
-} from '~/utils/glob-match'
+import { compileFilterRules, isPathIncluded } from '~/utils/glob-match'
+import type { GlobFilterRule } from '~/migrations/versioned-types'
 import { simParams } from '../harness/sim-config'
 
 function hasGitBinary(): boolean {

@@ -1,14 +1,10 @@
 import { cloneDeep } from 'es-toolkit/compat'
 import path from 'path-browserify'
-
-export interface GlobMatchUserOptions {
-	caseSensitive: boolean
-}
-
-export interface GlobMatchOptions {
-	expr: string
-	options: GlobMatchUserOptions
-}
+import { normalizeVaultPath } from './normalize-vault-path'
+import type {
+	GlobMatchOptions,
+	GlobMatchUserOptions,
+} from '~/migrations/versioned-types'
 
 const DEFAULT_USER_OPTIONS: GlobMatchUserOptions = {
 	caseSensitive: false,
@@ -43,7 +39,7 @@ export interface NormalizedGlobPath {
 
 function normalizePath(rawPath: string): NormalizedGlobPath {
 	const normalized = path.normalize(rawPath)
-	const trimmed = normalized.replace(/^\.+\//, '').replace(/^\/+/, '')
+	const trimmed = normalized.replace(/^(?:\.\.?\/)+/, '').replace(/^\/+/, '')
 	const isDirPath = trimmed.endsWith('/')
 	const withoutTrailing = isDirPath ? trimmed.slice(0, -1) : trimmed
 	const segments = withoutTrailing
@@ -96,6 +92,24 @@ function findCharacterClassEnd(pattern: string, start: number) {
 	return -1
 }
 
+function escapeCharClassLiteral(character: string) {
+	if (
+		character === '\\' ||
+		character === ']' ||
+		character === '-' ||
+		character === '^' ||
+		character === '['
+	) {
+		return `\\${character}`
+	}
+	return character
+}
+
+type CharClassToken =
+	| { kind: 'char'; value: string; codePoint: number }
+	| { kind: 'posix'; fragment: string }
+	| { kind: 'hyphen' }
+
 function compileCharacterClass(pattern: string, start: number, end: number) {
 	let index = start + 1
 	let negated = false
@@ -104,11 +118,12 @@ function compileCharacterClass(pattern: string, start: number, end: number) {
 		index += 1
 	}
 
-	let body = ''
+	const tokens: CharClassToken[] = []
 	if (pattern[index] === ']') {
-		body += '\\]'
+		tokens.push({ kind: 'char', value: ']', codePoint: 0x5d })
 		index += 1
 	}
+
 	for (; index < end; index += 1) {
 		const character = pattern[index]
 		if (character === '[' && pattern[index + 1] === ':') {
@@ -116,21 +131,54 @@ function compileCharacterClass(pattern: string, start: number, end: number) {
 			const className = pattern.slice(index + 2, posixEnd)
 			const posixClass = POSIX_CHARACTER_CLASSES[className]
 			if (posixEnd !== -1 && posixEnd < end && posixClass) {
-				body += posixClass
+				tokens.push({ kind: 'posix', fragment: posixClass })
 				index = posixEnd + 1
 				continue
 			}
 		}
 		if (character === '\\' && index + 1 < end) {
 			index += 1
-			if (pattern[index] !== '/') body += `\\${pattern[index]}`
-		} else if (character === '/') {
+			const escaped = pattern[index]
+			const cp = pattern.codePointAt(index) ?? escaped.charCodeAt(0)
+			const unit = cp > 0xffff ? pattern.slice(index, index + 2) : escaped
+			if (cp > 0xffff) index += 1
+			if (unit !== '/') {
+				tokens.push({ kind: 'char', value: unit, codePoint: cp })
+			}
 			continue
-		} else if (character === '[' || character === '^') {
-			body += `\\${character}`
-		} else {
-			body += character
 		}
+		if (character === '/') continue
+		if (character === '-') {
+			tokens.push({ kind: 'hyphen' })
+			continue
+		}
+		const cp = pattern.codePointAt(index) ?? character.charCodeAt(0)
+		const unit = cp > 0xffff ? pattern.slice(index, index + 2) : character
+		if (cp > 0xffff) index += 1
+		tokens.push({ kind: 'char', value: unit, codePoint: cp })
+	}
+
+	let body = ''
+	for (let i = 0; i < tokens.length; i += 1) {
+		const cur = tokens[i]
+		if (cur.kind === 'posix') {
+			body += cur.fragment
+			continue
+		}
+		if (cur.kind === 'hyphen') {
+			body += '\\-'
+			continue
+		}
+		const next = tokens[i + 1]
+		const after = tokens[i + 2]
+		if (next?.kind === 'hyphen' && after?.kind === 'char') {
+			if (cur.codePoint <= after.codePoint) {
+				body += `${escapeCharClassLiteral(cur.value)}-${escapeCharClassLiteral(after.value)}`
+			}
+			i += 2
+			continue
+		}
+		body += escapeCharClassLiteral(cur.value)
 	}
 
 	if (negated) return `[^/${body}]`
@@ -250,4 +298,17 @@ export function getUserOptions(
 ): GlobMatchUserOptions {
 	if (typeof opt === 'string') return cloneDeep(DEFAULT_USER_OPTIONS)
 	return opt.options ?? cloneDeep(DEFAULT_USER_OPTIONS)
+}
+
+/**
+ * Convert a vault-relative path into a root-anchored gitignore pattern that
+ * matches only that exact path (file or directory) without wildcard expansion.
+ */
+export function toExactPathPattern(rawPath: string): string {
+	const normalized = normalizeVaultPath(rawPath)
+	if (!normalized || normalized === '.' || normalized === '..') return ''
+	const escaped = normalized
+		.replace(/[\\*?[]/g, '\\$&')
+		.replace(/ +$/, (spaces) => spaces.replace(/ /g, '\\ '))
+	return `/${escaped}`
 }

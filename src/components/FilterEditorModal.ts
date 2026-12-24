@@ -2,11 +2,11 @@ import { cloneDeep } from 'es-toolkit/compat'
 import { Modal, Setting } from 'obsidian'
 import i18n from '~/i18n'
 import { addClassTokens, removeClassTokens } from '~/utils/class-tokens'
-import {
+import { getUserOptions } from '~/utils/glob-match'
+import type {
 	FilterRuleType,
-	getUserOptions,
 	GlobFilterRule,
-} from '~/utils/glob-match'
+} from '~/migrations/versioned-types'
 import NutstorePlugin from '..'
 
 export default class FilterEditorModal extends Modal {

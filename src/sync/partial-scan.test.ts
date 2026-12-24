@@ -10,18 +10,20 @@ import {
 } from '~/events'
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import type NutstorePlugin from '~/index'
-import type { StatModel } from '~/model/stat.model'
-import { SyncPolicy } from '~/settings'
-import { syncRecordKV } from '~/storage'
-import { SyncRecord } from '~/storage/sync-record'
-import { getDBKey } from '~/utils/get-db-key'
+import type { StatModel, SyncRecordModel } from '~/migrations/versioned-types'
+import {
+	DEFAULT_LOCAL_SETTINGS,
+	DEFAULT_SETTINGS,
+	SyncPolicy,
+} from '~/settings'
+import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
+import { SyncRecord } from '~/sync/record'
+import { SyncLocalState } from '~/sync/local-state'
+import { DEFAULT_NS_DAV_ENDPOINT } from '~/consts'
+import { isLocalStatePath } from '~/utils/local-vault-io'
+import { sha256Hex } from '~/utils/sha256'
 import { NutstoreSync, SyncStartMode } from '.'
 
-vi.mock('~/components/FailedTasksModal', () => ({
-	default: class {
-		open() {}
-	},
-}))
 vi.mock('~/components/TaskListConfirmModal', () => ({ default: class {} }))
 vi.mock('~/components/DeleteConfirmModal', () => ({ default: class {} }))
 
@@ -72,10 +74,11 @@ async function fixture(policy: SyncPolicy) {
 	const localOnly = `${blocked}/Local 本地🌿.bin`
 	const remoteOnly = `${blocked}/Remote 远端📘.bin`
 	const orphan = `${blocked}/Removed 已移除🌱.bin`
-	const receiving = [
+	const receivingPolicies: readonly SyncPolicy[] = [
 		SyncPolicy.ReceiveOnly,
 		SyncPolicy.ReceiveOnlyRevertLocalChanges,
-	].includes(policy)
+	]
+	const receiving = receivingPolicies.includes(policy)
 
 	for (const p of [common, healthy]) {
 		local.seedFile(p, 'Original 原文🌱', 1000)
@@ -88,28 +91,75 @@ async function fixture(policy: SyncPolicy) {
 			mtime?: number
 			mtimeMs?: number
 			bytes?: Uint8Array
+			etag?: string
 		},
-	): StatModel => ({
-		path,
-		basename: path.split('/').at(-1)!,
-		isDir: node.kind !== 'file',
-		isDeleted: false,
-		mtime: node.mtime ?? node.mtimeMs ?? 1000,
-		size: node.bytes?.byteLength ?? 0,
-	})
-	const baseline = new Map(
-		[...local.nodes.entries()].map(([path, node]) => [
-			path,
-			{
-				local: toStat(path, node),
-				remote: toStat(path, remote.nodes.get(`${REMOTE_BASE}/${path}`)!),
-			},
-		]),
+	): StatModel =>
+		node.kind === 'file'
+			? {
+					path,
+					basename: path.split('/').at(-1)!,
+					isDir: false,
+					isDeleted: false,
+					mtime: node.mtime ?? node.mtimeMs ?? 1000,
+					size: node.bytes?.byteLength ?? 0,
+					etag: node.etag ?? null,
+				}
+			: {
+					path,
+					basename: path.split('/').at(-1)!,
+					isDir: true,
+					isDeleted: false,
+					mtime: node.mtime ?? node.mtimeMs ?? 1000,
+				}
+	const baseline = new Map<string, SyncRecordModel>(
+		await Promise.all(
+			[...local.nodes.entries()].map(
+				async ([path, node]): Promise<[string, SyncRecordModel]> => {
+					if (node.kind === 'file') {
+						const bytes = new Uint8Array(node.bytes)
+						return [
+							path,
+							{
+								local: toStat(path, node) as Extract<
+									StatModel,
+									{ isDir: false }
+								>,
+								remote: toStat(
+									path,
+									remote.nodes.get(`${REMOTE_BASE}/${path}`)!,
+								) as Extract<StatModel, { isDir: false }>,
+								base: { key: await sha256Hex(bytes) },
+							},
+						]
+					}
+					return [
+						path,
+						{
+							local: toStat(path, node) as Extract<StatModel, { isDir: true }>,
+							remote: toStat(
+								path,
+								remote.nodes.get(`${REMOTE_BASE}/${path}`)!,
+							) as Extract<StatModel, { isDir: true }>,
+						},
+					]
+				},
+			),
+		),
 	)
-	const commonStat = toStat(common, local.nodes.get(common)!)
+	const commonNode = local.nodes.get(common)
+	const commonBytes =
+		commonNode?.kind === 'file'
+			? new Uint8Array(commonNode.bytes)
+			: new Uint8Array()
+	const commonHash = await sha256Hex(commonBytes)
+	const commonStat = toStat(common, local.nodes.get(common)!) as Extract<
+		StatModel,
+		{ isDir: false }
+	>
 	baseline.set(orphan, {
 		local: { ...commonStat, path: orphan },
 		remote: { ...commonStat, path: orphan },
+		base: { key: commonHash },
 	})
 
 	local.seedFile(localOnly, 'Local 本地🌿', 1000)
@@ -122,11 +172,14 @@ async function fixture(policy: SyncPolicy) {
 		local.seedFile(healthy, 'Updated 更新📘', 2000)
 	}
 
-	const storage = new SyncRecord(
-		getDBKey(local.vault.getName(), `${REMOTE_BASE}/`),
-		syncRecordKV,
+	const state = new SyncLocalState(
+		local.app,
+		'neutral-test-account',
+		DEFAULT_NS_DAV_ENDPOINT,
+		REMOTE_BASE,
 	)
-	await storage.setRecords(baseline)
+	await new SyncRecord(state).setRecords(baseline)
+	local.clearMutations()
 
 	const rawStat = local.adapter.stat.bind(local.adapter)
 	const list = vi.spyOn(local.adapter, 'list')
@@ -148,15 +201,17 @@ async function fixture(policy: SyncPolicy) {
 		app: local.app,
 		manifest: { id: 'nutstore-sync' },
 		settings: {
+			...structuredClone(DEFAULT_SETTINGS),
 			filterRules: { rules: [] },
-			configDirSyncMode: 'none',
+			conflictStrategy: ConflictStrategy.LocalPriority,
 			skipLargeFiles: { maxSize: '' },
-			syncMode: 'strict',
-			conflictStrategy: 'local-priority',
 			confirmBeforeSync: false,
 			confirmBeforeDeleteInAutoSync: false,
 		},
-		localSettings: { syncPolicy: policy },
+		localSettings: {
+			...structuredClone(DEFAULT_LOCAL_SETTINGS),
+			syncPolicy: policy,
+		},
 		getToken: async () => 'neutral-test-token',
 		getRemoteAccountId: async () => 'neutral-test-account',
 	} as unknown as NutstorePlugin
@@ -175,9 +230,9 @@ async function fixture(policy: SyncPolicy) {
 			lifecycle.push('end')
 			ends.push(e)
 		}),
-		onSyncError().subscribe((e) => {
+		onSyncError().subscribe(({ error }) => {
 			lifecycle.push('error')
-			errors.push(e)
+			errors.push(error)
 		}),
 		onSyncCancelled().subscribe(() => {
 			lifecycle.push('cancelled')
@@ -186,19 +241,24 @@ async function fixture(policy: SyncPolicy) {
 	)
 
 	const allWrites = () => [
-		...local.mutations.map((m) => m.path),
+		...local.mutations
+			.map((m) => m.path)
+			.filter((path) => !isLocalStatePath(path, local.vault.configDir)),
 		...remote.mutatingOps.map((m) => m.path.replace(/^\/remote\//, '')),
 	]
 
 	const run = async (mode = SyncStartMode.AUTO_SYNC, signal?: AbortSignal) =>
 		new NutstoreSync(plugin, {
 			vault: local.vault,
+			stateVault: local.vault,
 			webdav: remote.client,
 			remoteBaseDir: `${REMOTE_BASE}/`,
 			token: '',
 			remoteAccountId: 'neutral-test-account',
-			signal,
-		}).start({ mode, syncPolicy: policy })
+			signal: signal ?? new AbortController().signal,
+			mode,
+			syncPolicy: policy,
+		}).start()
 
 	return {
 		lifecycle,
@@ -214,7 +274,10 @@ async function fixture(policy: SyncPolicy) {
 		rawStat,
 		existsSpy,
 		rangeSpy,
-		storage,
+		state,
+		get storage() {
+			return new SyncRecord(state)
+		},
 		plugin,
 		remoteWalk,
 		ends,
