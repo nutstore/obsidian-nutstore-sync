@@ -49,12 +49,11 @@
 		"consola": "^3.4.2",
 		"core-js": "^3.50.0",
 		"diff-match-patch": "^1.0.5",
-		"es-toolkit": "^1.52.0",
+		"es-toolkit": "^1.54.0",
 		"fast-xml-parser": "^5.11.1",
 		"fflate": "^0.8.3",
 		"html-entities": "^2.6.0",
 		"http-status-codes": "^2.3.0",
-		"id-agent": "^1.1.5",
 		"js-base64": "^3.9.3",
 		"just-bash": "^3.6.5",
 		"localforage": "^1.10.0",
@@ -63,7 +62,7 @@
 		"rxjs": "^7.8.2",
 		"solid-js": "^1.9.15",
 		"uuid": "^13.0.2",
-		"webdav": "^5.10.0",
+		"webdav": "^5.12.1",
 		"zod": "^4.6.7"
 	},
 	"devDependencies": {
