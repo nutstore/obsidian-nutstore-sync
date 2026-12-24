@@ -1,8 +1,10 @@
-import type { NutstoreSettings } from '~/settings'
-import { getNutstoreNsdavEndpoint } from './nutstore-endpoints'
+import {
+	getNutstoreNsdavEndpoint,
+	type NutstoreEndpointSettings,
+} from './nutstore-endpoints'
 
 export function NSAPI(
-	settings: NutstoreSettings,
+	settings: NutstoreEndpointSettings,
 	name: 'delta' | 'latestDeltaCursor',
 ) {
 	return `${getNutstoreNsdavEndpoint(settings)}/${name}`

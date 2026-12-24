@@ -75,7 +75,11 @@ function App(props: WebDAVExplorerProps) {
 				<button onClick={() => props.onClose()}>
 					{t('webdavExplorer.actions.cancel')}
 				</button>
-				<button onClick={() => props.onConfirm(cwd() ?? '/')}>
+				<button
+					class="mod-cta"
+					disabled={cwd() === '/'}
+					onClick={() => props.onConfirm(cwd() ?? '/')}
+				>
 					{t('webdavExplorer.actions.confirm')}
 				</button>
 			</div>
