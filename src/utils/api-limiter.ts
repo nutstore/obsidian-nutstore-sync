@@ -6,6 +6,23 @@ export interface RateLimiterSettings {
 	minTime?: number
 }
 
+function monotonicNow(): number {
+	return typeof performance !== 'undefined' &&
+		typeof performance.now === 'function'
+		? performance.now()
+		: Date.now()
+}
+
+function normalizeMaxConcurrent(value: number): number {
+	if (!Number.isFinite(value)) return 1
+	return Math.max(1, Math.floor(value))
+}
+
+function normalizeMinTime(value: number): number {
+	if (!Number.isFinite(value)) return 0
+	return Math.max(0, value)
+}
+
 /**
  * Lightweight concurrency + minimum start-interval limiter built on `es-toolkit`'s
  * `Semaphore` and `Mutex`. Replaces `bottleneck` (~59 KB) for Nutstore API pacing.
@@ -18,23 +35,28 @@ export class RateLimiter {
 	private nextStartAt = 0
 
 	constructor(options: { maxConcurrent: number; minTime: number }) {
-		this.maxConcurrent = Math.max(1, options.maxConcurrent)
-		this.minTime = Math.max(0, options.minTime)
+		this.maxConcurrent = normalizeMaxConcurrent(options.maxConcurrent)
+		this.minTime = normalizeMinTime(options.minTime)
 		this.semaphore = new Semaphore(this.maxConcurrent)
 	}
 
 	updateSettings(settings: RateLimiterSettings): void {
 		if (settings.maxConcurrent !== undefined) {
-			const nextMax = Math.max(1, settings.maxConcurrent)
+			const nextMax = normalizeMaxConcurrent(settings.maxConcurrent)
 			if (nextMax !== this.maxConcurrent) {
 				this.maxConcurrent = nextMax
 				this.semaphore = new Semaphore(nextMax)
 			}
 		}
 		if (settings.minTime !== undefined) {
-			this.minTime = Math.max(0, settings.minTime)
+			this.minTime = normalizeMinTime(settings.minTime)
 			if (this.minTime === 0) {
 				this.nextStartAt = 0
+			} else {
+				const maxAllowedNext = monotonicNow() + this.minTime
+				if (this.nextStartAt > maxAllowedNext) {
+					this.nextStartAt = maxAllowedNext
+				}
 			}
 		}
 	}
@@ -43,11 +65,12 @@ export class RateLimiter {
 		if (this.minTime <= 0) return
 		await this.pacingLock.acquire()
 		try {
-			const waitMs = this.nextStartAt - Date.now()
+			const now = monotonicNow()
+			const waitMs = Math.min(this.minTime, Math.max(0, this.nextStartAt - now))
 			if (waitMs > 0) {
 				await sleep(waitMs)
 			}
-			this.nextStartAt = Date.now() + this.minTime
+			this.nextStartAt = monotonicNow() + this.minTime
 		} finally {
 			this.pacingLock.release()
 		}

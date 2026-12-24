@@ -31,11 +31,9 @@ export default async function requestUrl(p: RequestUrlParam | string) {
 
 	const res = await req(params)
 
-	if (res.status >= 400) {
+	if (res.status >= 400 && (typeof p === 'string' || p.throw !== false)) {
 		logger.error(res)
-		if (typeof p === 'string' || p.throw !== false) {
-			throw new RequestUrlError(res)
-		}
+		throw new RequestUrlError(res)
 	}
 
 	return res

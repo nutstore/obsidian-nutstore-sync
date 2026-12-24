@@ -65,4 +65,33 @@ describe('RateLimiter', () => {
 		expect(await Promise.all(tasks)).toEqual([1, 2, 3])
 		expect(peak).toBe(2)
 	})
+
+	it('uses monotonic performance.now clock across Date.now jumps and clamps non-finite minTime', async () => {
+		let monotonicMs = 1_000
+		const perfSpy = vi
+			.spyOn(performance, 'now')
+			.mockImplementation(() => monotonicMs)
+		const wallSpy = vi.spyOn(Date, 'now').mockImplementation(() => 50_000_000)
+
+		try {
+			const limiter = new RateLimiter({ maxConcurrent: 1, minTime: 100 })
+			await limiter.schedule(() => '首项 🌱')
+			// Simulate wall clock jumping backwards while monotonic time advances 120ms.
+			wallSpy.mockImplementation(() => 10_000)
+			monotonicMs += 120
+			await expect(limiter.schedule(() => '次项 📘')).resolves.toBe('次项 📘')
+			expect(perfSpy).toHaveBeenCalled()
+
+			const invalidLimiter = new RateLimiter({
+				maxConcurrent: 1,
+				minTime: Number.NaN,
+			})
+			await expect(invalidLimiter.schedule(() => '容错 🚀')).resolves.toBe(
+				'容错 🚀',
+			)
+		} finally {
+			perfSpy.mockRestore()
+			wallSpy.mockRestore()
+		}
+	})
 })
