@@ -2,7 +2,7 @@ import { Notice, Setting } from 'obsidian'
 import CacheClearModal from '~/components/CacheClearModal'
 import { IN_DEV, PLUGIN_VERSION } from '~/consts'
 import i18n from '~/i18n'
-import { blobStore } from '~/storage/blob'
+import { SyncLocalState } from '~/sync/local-state'
 import { formatLocalTimestampForFilename } from '~/utils/local-date'
 import logger from '~/utils/logger'
 import { getWebviewRuntimeInfo } from '~/utils/webview-runtime-info'
@@ -40,8 +40,10 @@ export default class TroubleshootingSettings extends BaseSettings {
 					.onClick(async () => {
 						new CacheClearModal(this.plugin, async (options) => {
 							try {
-								const cleared =
-									await CacheClearModal.clearSelectedCaches(options)
+								const cleared = await CacheClearModal.clearSelectedCaches(
+									this.plugin,
+									options,
+								)
 								if (cleared.length > 0) {
 									new Notice(i18n.t('settings.cache.cleared'))
 								} else {
@@ -166,10 +168,11 @@ export default class TroubleshootingSettings extends BaseSettings {
 			return bytes
 		}
 
+		const storage = await SyncLocalState.forPlugin(this.plugin)
 		let created = 0
 		for (let i = 0; i < this.blobGarbageCount; i++) {
 			const payload = createRandomBytes(this.blobGarbageSizeBytes)
-			await blobStore.store(payload.buffer)
+			await storage.storeBase(payload.buffer)
 			created++
 		}
 		return created

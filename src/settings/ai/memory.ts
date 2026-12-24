@@ -27,7 +27,7 @@ export default class MemorySettingsSection extends BaseSettings {
 			.addToggle((toggle) =>
 				toggle.setValue(memory.enabled).onChange(async (enabled) => {
 					memory.enabled = enabled
-					await this.plugin.settingsService.saveSettings()
+					await this.plugin.settingsService.saveAiSettings()
 				}),
 			)
 
@@ -47,7 +47,7 @@ export default class MemorySettingsSection extends BaseSettings {
 					text.setValue(path)
 					if (path === memory.path) return
 					memory.path = path
-					void this.plugin.settingsService.saveSettings()
+					void this.plugin.settingsService.saveAiSettings()
 				})
 			})
 			.addButton((button) =>

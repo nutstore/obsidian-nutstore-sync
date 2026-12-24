@@ -32,7 +32,7 @@ export default class AutomationSettings extends BaseSettings {
 					.setValue(this.plugin.settings.realtimeSync)
 					.onChange(async (value) => {
 						this.plugin.settings.realtimeSync = value
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveSyncSettings()
 					}),
 			)
 
@@ -53,7 +53,7 @@ export default class AutomationSettings extends BaseSettings {
 						if (isNaN(input)) return
 						const seconds = clamp(input, 0, MAX_STARTUP_DELAY_SECONDS)
 						this.plugin.settings.startupSyncDelaySeconds = seconds
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveSyncSettings()
 						if (seconds !== input) {
 							new Notice(
 								i18n.t('settings.startupSyncDelay.exceedsMax', {
@@ -93,7 +93,7 @@ export default class AutomationSettings extends BaseSettings {
 		}
 		setValue(seconds.toString())
 		this.plugin.settings.startupSyncDelaySeconds = seconds
-		await this.plugin.settingsService.saveSettings()
+		await this.plugin.settingsService.saveSyncSettings()
 	}
 
 	private addAutoSyncInterval() {
@@ -157,6 +157,6 @@ export default class AutomationSettings extends BaseSettings {
 
 	private async saveAutoSyncInterval(minutes: number) {
 		this.plugin.settings.autoSyncIntervalSeconds = minutes * 60
-		await this.plugin.settingsService.saveSettings()
+		await this.plugin.settingsService.saveSyncSettings()
 	}
 }

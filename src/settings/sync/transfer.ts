@@ -73,7 +73,7 @@ export default class TransferSettings extends BaseSettings {
 		component.setValue(value)
 		if (this.plugin.settings.skipLargeFiles.maxSize !== value) {
 			this.plugin.settings.skipLargeFiles.maxSize = value
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveSyncSettings()
 		}
 	}
 
@@ -105,7 +105,7 @@ export default class TransferSettings extends BaseSettings {
 		component.setValue(value)
 		if (this.plugin.settings.mobileAppDownloadFileChunkSize !== value) {
 			this.plugin.settings.mobileAppDownloadFileChunkSize = value
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveSyncSettings()
 		}
 	}
 }

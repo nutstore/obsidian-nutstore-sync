@@ -1,7 +1,7 @@
 import { Setting } from 'obsidian'
 import i18n from '~/i18n'
 import { ModuleState } from '~/modules/lifecycle'
-import type { FeatureModule } from '.'
+import type { FeatureModule } from '~/migrations/versioned-types'
 import BaseSettings from './settings.base'
 
 export default class ModuleSettings extends BaseSettings {

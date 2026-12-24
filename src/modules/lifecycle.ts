@@ -1,10 +1,12 @@
 import { createAbortError, isAbortError, throwIfAborted } from '~/utils/abort'
 import { raceWithAbort } from '~/utils/abortable'
+import type { DeviceSettings } from '~/migrations/versioned-types'
 
-export enum ModuleState {
-	Enabled = 'enabled',
-	Disabled = 'disabled',
-}
+export const ModuleState = {
+	Enabled: 'enabled',
+	Disabled: 'disabled',
+} as const
+export type ModuleState = DeviceSettings['modules']['sync']
 
 export function normalizeModuleState(value: unknown): ModuleState {
 	return value === ModuleState.Disabled ? value : ModuleState.Enabled
