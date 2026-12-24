@@ -1,6 +1,11 @@
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import { diffComm, mergeDiff3 } from './line-diff3'
+import {
+	diff3Segments,
+	diffComm,
+	type Diff3Options,
+	type Merge3Segment,
+} from './line-diff3'
 
 function dpLcsLength(a: readonly string[], b: readonly string[]): number {
 	const n = a.length
@@ -17,6 +22,26 @@ function dpLcsLength(a: readonly string[], b: readonly string[]): number {
 	return prev[m]
 }
 
+function conflictSegments(segments: readonly Merge3Segment[]) {
+	return segments.filter(
+		(segment): segment is Extract<Merge3Segment, { kind: 'conflict' }> =>
+			segment.kind === 'conflict',
+	)
+}
+
+function mergedLines(
+	a: string | readonly string[],
+	o: string | readonly string[],
+	b: string | readonly string[],
+	options?: Diff3Options,
+): string[] {
+	const { conflict, segments } = diff3Segments(a, o, b, options)
+	if (conflict) throw new Error('Unexpected merge conflict')
+	return segments.flatMap((segment) =>
+		segment.kind === 'conflict' ? [] : segment.lines,
+	)
+}
+
 describe('line-diff3 (Patience + linear-space Myers)', () => {
 	it('handles empty inputs, identical documents, CRLF, and single-sided changes', () => {
 		expect(diffComm([], [])).toEqual([])
@@ -24,51 +49,62 @@ describe('line-diff3 (Patience + linear-space Myers)', () => {
 			{ common: ['标题 🌱', '正文'] },
 		])
 
-		expect(mergeDiff3('', '', '', { stringSeparator: '\n' })).toEqual({
+		expect(diff3Segments('', '', '', { stringSeparator: '\n' })).toEqual({
 			conflict: false,
-			result: [''],
+			segments: [{ kind: 'common', lines: [''] }],
 		})
 
 		const crlfBase = '第一行 🌱\r\n共享段落\r\n末尾'
 		const crlfLocal = '第一行 🌱（本地）\r\n共享段落\r\n末尾'
 		const crlfRemote = '第一行 🌱\r\n共享段落\r\n末尾（远端 📘）'
-		const merged = mergeDiff3(crlfLocal, crlfBase, crlfRemote, {
+		const merged = diff3Segments(crlfLocal, crlfBase, crlfRemote, {
 			stringSeparator: '\n',
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
 		expect(merged.conflict).toBe(false)
-		expect(merged.result.join('\n')).toBe(
-			'第一行 🌱（本地）\r\n共享段落\r\n末尾（远端 📘）',
-		)
+		expect(
+			merged.segments
+				.flatMap((segment) =>
+					segment.kind === 'conflict' ? [] : segment.lines,
+				)
+				.join('\n'),
+		).toBe('第一行 🌱（本地）\r\n共享段落\r\n末尾（远端 📘）')
 	})
 
 	it('resolves false conflicts cleanly when excludeFalseConflicts is true and preserves conflicts when false', () => {
 		const base = '标题\n旧段落 📝\n结尾'
 		const both = '标题\n共同修改后的段落 ✨\n结尾'
 
-		const autoResolved = mergeDiff3(both, base, both, {
+		const autoResolved = diff3Segments(both, base, both, {
 			excludeFalseConflicts: true,
 			stringSeparator: '\n',
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
 		expect(autoResolved.conflict).toBe(false)
-		expect(autoResolved.result.join('\n')).toBe(both)
+		expect(
+			autoResolved.segments
+				.flatMap((segment) =>
+					segment.kind === 'conflict' ? [] : segment.lines,
+				)
+				.join('\n'),
+		).toBe(both)
 
-		const explicitConflict = mergeDiff3(both, base, both, {
+		const explicitConflict = diff3Segments(both, base, both, {
 			excludeFalseConflicts: false,
 			stringSeparator: '\n',
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
 		expect(explicitConflict.conflict).toBe(true)
-		expect(explicitConflict.result.join('\n')).toContain('<<<<<<< LOCAL')
+		const explicitCells = conflictSegments(explicitConflict.segments)
+		expect(explicitCells).toHaveLength(1)
+		expect(explicitCells[0].localLines).toEqual(['共同修改后的段落 ✨'])
+		expect(explicitCells[0].baseLines).toEqual(['旧段落 📝'])
+		expect(explicitCells[0].remoteLines).toEqual(['共同修改后的段落 ✨'])
 
 		// Identical deletion on both sides
-		const delResolved = mergeDiff3('标题\n结尾', base, '标题\n结尾', {
-			excludeFalseConflicts: true,
-			stringSeparator: '\n',
-		})
-		expect(delResolved.conflict).toBe(false)
-		expect(delResolved.result.join('\n')).toBe('标题\n结尾')
+		expect(
+			mergedLines('标题\n结尾', base, '标题\n结尾', {
+				excludeFalseConflicts: true,
+				stringSeparator: '\n',
+			}).join('\n'),
+		).toBe('标题\n结尾')
 	})
 
 	it('keeps Markdown blank-line rewrites in one clean conflict block via Patience anchors', () => {
@@ -88,16 +124,17 @@ describe('line-diff3 (Patience + linear-space Myers)', () => {
 			'# 尾部总结 📘',
 		].join('\n')
 
-		const merged = mergeDiff3(local, base, remote, {
+		const merged = diff3Segments(local, base, remote, {
 			excludeFalseConflicts: true,
 			stringSeparator: '\n',
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
 		expect(merged.conflict).toBe(true)
-		const text = merged.result.join('\n')
-		expect(text.match(/<<<<<<< LOCAL/g)).toHaveLength(1)
-		expect(text).toContain('本地改写甲\n\n本地改写乙')
-		expect(text).toContain('远端重排一\n\n远端重排二')
+		const cells = conflictSegments(merged.segments)
+		expect(cells).toHaveLength(1)
+		expect(cells[0].localLines.join('\n')).toContain('本地改写甲\n\n本地改写乙')
+		expect(cells[0].remoteLines.join('\n')).toContain(
+			'远端重排一\n\n远端重排二',
+		)
 
 		const regions = diffComm(
 			['# 标题一 🌱', '唯一小节 🌿', '', '左段一', '# 标题二 📘'],
@@ -130,14 +167,12 @@ describe('line-diff3 (Patience + linear-space Myers)', () => {
 		const remote = [...base]
 		remote[lineCount - 20] = 'Line end: 远端更新 📘'
 
-		const merged = mergeDiff3(local, base, remote, {
+		const result = mergedLines(local, base, remote, {
 			excludeFalseConflicts: true,
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
-		expect(merged.conflict).toBe(false)
-		expect(merged.result).toHaveLength(lineCount)
-		expect(merged.result[20]).toBe('Line 20: 本地更新 🌿')
-		expect(merged.result[lineCount - 20]).toBe('Line end: 远端更新 📘')
+		expect(result).toHaveLength(lineCount)
+		expect(result[20]).toBe('Line 20: 本地更新 🌿')
+		expect(result[lineCount - 20]).toBe('Line end: 远端更新 📘')
 	})
 
 	it('handles 12,001-line deeply nested Patience partitions without overflowing the stack', () => {
@@ -156,12 +191,10 @@ describe('line-diff3 (Patience + linear-space Myers)', () => {
 		local.push('本地追加末尾 🌿')
 		const remote = [...base]
 
-		const merged = mergeDiff3(local, base, remote, {
+		const result = mergedLines(local, base, remote, {
 			excludeFalseConflicts: true,
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
-		expect(merged.conflict).toBe(false)
-		expect(merged.result).toEqual(local)
+		expect(result).toEqual(local)
 	})
 
 	it('preserves repeated matches across a 4,100-line insertion without spurious conflict markers', () => {
@@ -177,16 +210,12 @@ describe('line-diff3 (Patience + linear-space Myers)', () => {
 		const remote = [...repeated, '页脚 footer: v1']
 		remote[70] = '- [x] 远端完成条目 ✅'
 
-		const merged = mergeDiff3(local, base, remote, {
+		const result = mergedLines(local, base, remote, {
 			excludeFalseConflicts: true,
-			label: { a: 'LOCAL', o: 'BASE', b: 'REMOTE' },
 		})
-		expect(merged.conflict).toBe(false)
-		expect(merged.result).toHaveLength(local.length)
-		expect(merged.result[4_100 + 70]).toBe('- [x] 远端完成条目 ✅')
-		expect(merged.result[merged.result.length - 1]).toBe(
-			'页脚 footer: v2-local',
-		)
+		expect(result).toHaveLength(local.length)
+		expect(result[4_100 + 70]).toBe('- [x] 远端完成条目 ✅')
+		expect(result[result.length - 1]).toBe('页脚 footer: v2-local')
 	})
 
 	it('losslessly reconstructs both inputs in diffComm and achieves exact LCS on duplicate-heavy arrays', () => {
@@ -248,23 +277,15 @@ describe('line-diff3 (Patience + linear-space Myers)', () => {
 				fc.array(lineArb, { minLength: 0, maxLength: 16 }),
 				fc.array(lineArb, { minLength: 0, maxLength: 16 }),
 				(base, local, remote) => {
-					const localOnly = mergeDiff3(local, base, base, {
-						excludeFalseConflicts: true,
-					})
-					expect(localOnly.conflict).toBe(false)
-					expect(localOnly.result).toEqual(local)
-
-					const remoteOnly = mergeDiff3(base, base, remote, {
-						excludeFalseConflicts: true,
-					})
-					expect(remoteOnly.conflict).toBe(false)
-					expect(remoteOnly.result).toEqual(remote)
-
-					const equalBoth = mergeDiff3(local, base, local, {
-						excludeFalseConflicts: true,
-					})
-					expect(equalBoth.conflict).toBe(false)
-					expect(equalBoth.result).toEqual(local)
+					expect(
+						mergedLines(local, base, base, { excludeFalseConflicts: true }),
+					).toEqual(local)
+					expect(
+						mergedLines(base, base, remote, { excludeFalseConflicts: true }),
+					).toEqual(remote)
+					expect(
+						mergedLines(local, base, local, { excludeFalseConflicts: true }),
+					).toEqual(local)
 				},
 			),
 			{ numRuns: 150, seed: 2027 },

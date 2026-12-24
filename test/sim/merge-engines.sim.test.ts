@@ -1,11 +1,10 @@
 import * as fc from 'fast-check'
 import { describe, expect, it } from 'vitest'
-import {
-	resolveByDiff3Merge,
-	resolveByIntelligentMerge,
-} from '~/sync/core/merge-utils'
+import { canvasMergeEngine } from '~/sync/core/merge-engines/canvas-merge'
+import { communityPluginsMergeEngine } from '~/sync/core/merge-engines/community-plugins-merge'
+import { cleanTextMergeEngine } from '~/sync/core/merge-engines/diff3-merge'
 import { jsonMergeEngine } from '~/sync/core/merge-engines/json-merge'
-import { yjsTextMergeEngine } from '~/sync/core/merge-engines/yjs-text-merge'
+import { resolveAutoMerge } from '~/sync/core/merge-utils'
 import { simParams } from '../harness/sim-config'
 
 const utf8Encoder = new TextEncoder()
@@ -105,7 +104,7 @@ function applyLineEdits(
 }
 
 describe('Merge engines property-based fuzzing', () => {
-	it('satisfies algebraic laws and UTF-16 integrity for yjsTextMergeEngine', () => {
+	it('satisfies algebraic laws, clean-only conflict detection, and UTF-16 integrity for cleanTextMergeEngine', () => {
 		fc.assert(
 			fc.property(
 				docLinesArb,
@@ -118,7 +117,7 @@ describe('Merge engines property-based fuzzing', () => {
 					const remote = applyLineEdits(baseLines, remoteOps).join(eol)
 
 					// 1. One-sided local change must win verbatim
-					const localOnly = yjsTextMergeEngine.merge({
+					const localOnly = cleanTextMergeEngine.merge({
 						baseContentText: base,
 						localContentText: local,
 						remoteContentText: base,
@@ -126,10 +125,12 @@ describe('Merge engines property-based fuzzing', () => {
 						hasBase: true,
 					})
 					expect(localOnly.success).toBe(true)
-					expect(localOnly.mergedText).toBe(local)
+					expect(localOnly.isIdentical ? local : localOnly.mergedText).toBe(
+						local,
+					)
 
 					// 2. One-sided remote change must win verbatim
-					const remoteOnly = yjsTextMergeEngine.merge({
+					const remoteOnly = cleanTextMergeEngine.merge({
 						baseContentText: base,
 						localContentText: base,
 						remoteContentText: remote,
@@ -137,10 +138,12 @@ describe('Merge engines property-based fuzzing', () => {
 						hasBase: true,
 					})
 					expect(remoteOnly.success).toBe(true)
-					expect(remoteOnly.mergedText).toBe(remote)
+					expect(remoteOnly.isIdentical ? remote : remoteOnly.mergedText).toBe(
+						remote,
+					)
 
 					// 3. Equal concurrent edits must be idempotent
-					const equalBoth = yjsTextMergeEngine.merge({
+					const equalBoth = cleanTextMergeEngine.merge({
 						baseContentText: base,
 						localContentText: local,
 						remoteContentText: local,
@@ -148,26 +151,34 @@ describe('Merge engines property-based fuzzing', () => {
 						hasBase: true,
 					})
 					expect(equalBoth.success).toBe(true)
-					expect(equalBoth.mergedText).toBe(local)
+					expect(equalBoth.isIdentical).toBe(true)
 
-					// 4. General 3-way merge: valid UTF-16, no lone surrogates, no leaked conflict markers
-					const merged = yjsTextMergeEngine.merge({
+					// 4. General 3-way merge: either clean with valid UTF-16 & zero markers,
+					//    or explicit conflict with structured conflict segments.
+					const merged = cleanTextMergeEngine.merge({
 						baseContentText: base,
 						localContentText: local,
 						remoteContentText: remote,
 						filePath: '笔记/sample🌱.md',
 						hasBase: true,
 					})
-					expect(merged.success).toBe(true)
-					expect(typeof merged.mergedText).toBe('string')
-					assertValidUtf16(merged.mergedText!)
-					if (
-						!base.includes('<<<<<<<') &&
-						!local.includes('<<<<<<<') &&
-						!remote.includes('<<<<<<<')
-					) {
-						expect(merged.mergedText).not.toContain('<<<<<<<')
-						expect(merged.mergedText).not.toContain('>>>>>>>')
+					if (merged.success) {
+						const out = merged.isIdentical ? local : merged.mergedText!
+						assertValidUtf16(out)
+						if (
+							!base.includes('<<<<<<<') &&
+							!local.includes('<<<<<<<') &&
+							!remote.includes('<<<<<<<')
+						) {
+							expect(out).not.toContain('<<<<<<<')
+							expect(out).not.toContain('>>>>>>>')
+						}
+					} else {
+						expect(merged.conflictReason).toBe('overlapping-edits')
+						expect(merged.mergedText).toBeUndefined()
+						expect(
+							merged.segments?.some((seg) => seg.kind === 'conflict'),
+						).toBe(true)
 					}
 				},
 			),
@@ -175,13 +186,13 @@ describe('Merge engines property-based fuzzing', () => {
 		)
 	})
 
-	it('preserves disjoint edits without losing unrelated lines in NoConflictMerge and Diff3', async () => {
-		await fc.assert(
-			fc.asyncProperty(
+	it('preserves disjoint edits cleanly across randomized CJK/Emoji text', () => {
+		fc.assert(
+			fc.property(
 				fc.stringMatching(/^[a-zA-Z0-9\u4e00-\u9fa5]{1,12}$/),
 				fc.stringMatching(/^[a-zA-Z0-9\u4e00-\u9fa5]{1,12}$/),
 				fc.constantFrom('🌱', '📘', '👨‍👩‍👧‍👦', '🛠️'),
-				async (localTag, remoteTag, emoji) => {
+				(localTag, remoteTag, emoji) => {
 					const base = [
 						'# Header 标题',
 						'line-top-stable',
@@ -216,99 +227,131 @@ describe('Merge engines property-based fuzzing', () => {
 						`line-bottom-stable remote-${remoteTag}-${emoji}`,
 					].join('\n')
 
-					const intelligent = await resolveByIntelligentMerge({
+					const res = resolveAutoMerge({
 						baseContentText: base,
 						localContentText: local,
 						remoteContentText: remote,
 						filePath: 'notes/disjoint-🌱.md',
 						hasBase: true,
 					})
-					expect(intelligent.success).toBe(true)
-					expect(intelligent.mergedText).toBe(expected)
-					assertValidUtf16(intelligent.mergedText!)
-
-					const diff3 = resolveByDiff3Merge({
-						baseContentText: base,
-						localContentText: local,
-						remoteContentText: remote,
-						filePath: 'notes/disjoint-🌱.md',
-						hasBase: true,
-					})
-					expect(diff3.success).toBe(true)
-					expect(diff3.mergedText).toBe(expected)
-					assertValidUtf16(diff3.mergedText!)
+					expect(res.success).toBe(true)
+					expect(res.mergedText).toBe(expected)
+					assertValidUtf16(res.mergedText!)
 				},
 			),
 			simParams(40, 102),
 		)
 	})
 
-	it('keeps numeric conflicts intact as complete local numbers across randomized values', () => {
-		const numArb = fc.oneof(
-			fc.integer({ min: -100_000, max: 100_000 }).map(String),
-			fc
-				.tuple(
-					fc.integer({ min: 0, max: 9999 }),
-					fc.integer({ min: 1, max: 999 }),
-				)
-				.map(([whole, frac]) => `${whole}.${frac}`),
+	it('preserves algebraic 3-way set laws for communityPluginsMergeEngine and canvas node invariants for canvasMergeEngine', () => {
+		const pluginIdArb = fc.constantFrom(
+			'nutstore-sync',
+			'plugin-alpha',
+			'plugin-beta',
+			'插件-甲-🌿',
+			'插件-乙-📘',
+			'plugin-gamma',
 		)
+		const setArb = fc
+			.uniqueArray(pluginIdArb, { minLength: 0, maxLength: 6 })
+			.map((arr) => JSON.stringify(arr))
 
 		fc.assert(
-			fc.property(numArb, numArb, numArb, (baseNum, localNum, remoteNum) => {
-				fc.pre(
-					localNum !== baseNum &&
-						remoteNum !== baseNum &&
-						localNum !== remoteNum,
-				)
-				const base = `预算 budget: ${baseNum}\n备注 note: 原始 🌱`
-				const local = `预算 budget: ${localNum}\n备注 note: 原始 🌱`
-				const remote = `预算 budget: ${remoteNum}\n备注 note: 远端补充 📘`
-
-				const merged = yjsTextMergeEngine.merge({
+			fc.property(setArb, setArb, setArb, (base, local, remote) => {
+				const res = communityPluginsMergeEngine.merge({
+					filePath: '.obsidian/community-plugins.json',
+					configDir: '.obsidian',
 					baseContentText: base,
 					localContentText: local,
 					remoteContentText: remote,
-					filePath: 'metrics/数字🌱.md',
 					hasBase: true,
 				})
-				expect(merged.success).toBe(true)
-				expect(merged.mergedText).toContain(`预算 budget: ${localNum}`)
-				expect(merged.mergedText).toContain('备注 note: 远端补充 📘')
-				assertValidUtf16(merged.mergedText!)
+				expect(res.success).toBe(true)
+				const merged: string[] = res.isIdentical
+					? JSON.parse(local)
+					: JSON.parse(res.mergedText!)
+				// No duplicates
+				expect(new Set(merged).size).toBe(merged.length)
+				const baseSet = new Set<string>(JSON.parse(base))
+				const localSet = new Set<string>(JSON.parse(local))
+				const remoteSet = new Set<string>(JSON.parse(remote))
+				// Every item added by either side must survive
+				for (const id of localSet) {
+					if (!baseSet.has(id)) expect(merged).toContain(id)
+				}
+				for (const id of remoteSet) {
+					if (!baseSet.has(id)) expect(merged).toContain(id)
+				}
+				// Every base item removed by either side must stay removed
+				for (const id of baseSet) {
+					if (!localSet.has(id) || !remoteSet.has(id)) {
+						expect(merged).not.toContain(id)
+					}
+				}
 			}),
 			simParams(50, 103),
 		)
 
-		// Regression invariants for shared surrogate halves & distinct same-line numbers
-		for (const [base, local, remote] of [
-			['😀', '😃', '😄'],
-			['𠀀', '𠐀', '𠠀'],
-			['𠀀', '𠀁', '𠀂'],
-		] as const) {
-			const merged = yjsTextMergeEngine.merge({
-				baseContentText: `Status 状态 🧭: ${base}\n`,
-				localContentText: `Status 状态 🧭: ${local}\n`,
-				remoteContentText: `Status 状态 🧭: ${remote}\n`,
-				filePath: 'unicode.md',
-				hasBase: true,
-			})
-			expect(merged.success).toBe(true)
-			assertValidUtf16(merged.mergedText!)
-			expect([
-				`Status 状态 🧭: ${local}${remote}\n`,
-				`Status 状态 🧭: ${remote}${local}\n`,
-			]).toContain(merged.mergedText)
-		}
+		// Canvas fuzz: valid merged output never contains dangling edges or duplicate IDs
+		const nodeIdArb = fc.constantFrom('n1', 'n2', 'n3', 'n4')
+		const canvasDocArb = fc
+			.uniqueArray(nodeIdArb, { minLength: 0, maxLength: 4 })
+			.chain((nodeIds) =>
+				fc.record({
+					nodes: fc.constant(
+						nodeIds.map((id, idx) => ({
+							id,
+							type: 'text',
+							x: idx * 100,
+							y: 0,
+							width: 120,
+							height: 60,
+							text: `卡片-${id}-🌱`,
+						})),
+					),
+					edges:
+						nodeIds.length >= 2
+							? fc.constant([
+									{
+										id: `e-${nodeIds[0]}-${nodeIds[1]}`,
+										fromNode: nodeIds[0],
+										toNode: nodeIds[1],
+									},
+								])
+							: fc.constant([]),
+				}),
+			)
+			.map((doc) => JSON.stringify(doc))
 
-		const sameLineNumbers = yjsTextMergeEngine.merge({
-			baseContentText: 'Count 数量 🌱: 100; limit: 100\n',
-			localContentText: 'Count 数量 🌱: 150; limit: 100\n',
-			remoteContentText: 'Count 数量 🌱: 120; limit: 200\n',
-			filePath: 'numbers.md',
-			hasBase: true,
-		})
-		expect(sameLineNumbers.mergedText).toBe('Count 数量 🌱: 150; limit: 200\n')
+		fc.assert(
+			fc.property(
+				canvasDocArb,
+				canvasDocArb,
+				canvasDocArb,
+				(base, local, remote) => {
+					const res = canvasMergeEngine.merge({
+						filePath: '画布/fuzz-🎨.canvas',
+						baseContentText: base,
+						localContentText: local,
+						remoteContentText: remote,
+						hasBase: true,
+					})
+					if (res.success && !res.isIdentical) {
+						const parsed = JSON.parse(res.mergedText!) as {
+							nodes: Array<{ id: string }>
+							edges: Array<{ id: string; fromNode: string; toNode: string }>
+						}
+						const nodeIds = new Set(parsed.nodes.map((n) => n.id))
+						expect(nodeIds.size).toBe(parsed.nodes.length)
+						for (const edge of parsed.edges) {
+							expect(nodeIds.has(edge.fromNode)).toBe(true)
+							expect(nodeIds.has(edge.toNode)).toBe(true)
+						}
+					}
+				},
+			),
+			simParams(50, 105),
+		)
 	})
 
 	it('maintains valid JSON, disjoint key preservation, and zero prototype pollution in jsonMergeEngine', () => {
@@ -352,16 +395,17 @@ describe('Merge engines property-based fuzzing', () => {
 						filePath: 'config/设置🌱.json',
 						hasBase: true,
 					})
-					expect(res.success).toBe(true)
-					expect(typeof res.mergedText).toBe('string')
-					// Output must always be valid JSON
-					const parsed = JSON.parse(res.mergedText!) as Record<string, unknown>
-					expect(typeof parsed).toBe('object')
-					// Prototype pollution guard
+					if (!res.success) {
+						expect(res.conflictReason).toBe('overlapping-edits')
+					} else {
+						const parsed = JSON.parse(
+							res.isIdentical ? local : res.mergedText!,
+						) as Record<string, unknown>
+						expect(typeof parsed).toBe('object')
+					}
 					expect(({} as Record<string, unknown>).polluted).toBeUndefined()
 					expect(Object.prototype).not.toHaveProperty('polluted')
 
-					// Disjoint one-sided key edit must be preserved
 					const localOnly = jsonMergeEngine.merge({
 						baseContentText: base,
 						localContentText: local,
@@ -369,7 +413,9 @@ describe('Merge engines property-based fuzzing', () => {
 						filePath: 'config/设置🌱.json',
 						hasBase: true,
 					})
-					expect(JSON.parse(localOnly.mergedText!)).toEqual(JSON.parse(local))
+					expect(
+						JSON.parse(localOnly.isIdentical ? local : localOnly.mergedText!),
+					).toEqual(JSON.parse(local))
 
 					const remoteOnly = jsonMergeEngine.merge({
 						baseContentText: base,
@@ -378,7 +424,11 @@ describe('Merge engines property-based fuzzing', () => {
 						filePath: 'config/设置🌱.json',
 						hasBase: true,
 					})
-					expect(JSON.parse(remoteOnly.mergedText!)).toEqual(JSON.parse(remote))
+					expect(
+						JSON.parse(
+							remoteOnly.isIdentical ? remote : remoteOnly.mergedText!,
+						),
+					).toEqual(JSON.parse(remote))
 				},
 			),
 			simParams(60, 104),

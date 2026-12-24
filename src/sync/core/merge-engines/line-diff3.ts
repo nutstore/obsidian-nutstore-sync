@@ -21,14 +21,9 @@ export interface DiffCommOptions {
 
 const defaultCanAnchor = (line: string): boolean => line.trim() !== ''
 
-export interface MergeDiff3Options {
+export interface Diff3Options {
 	excludeFalseConflicts?: boolean
 	stringSeparator?: string | RegExp
-	label?: {
-		a?: string
-		o?: string
-		b?: string
-	}
 }
 
 interface DiffHunk {
@@ -651,20 +646,43 @@ function splitLines(
 	return typeof input === 'string' ? input.split(separator) : input
 }
 
+export type Merge3Segment =
+	| { readonly kind: 'common'; readonly lines: readonly string[] }
+	| { readonly kind: 'local'; readonly lines: readonly string[] }
+	| { readonly kind: 'remote'; readonly lines: readonly string[] }
+	| {
+			readonly kind: 'conflict'
+			readonly localLines: readonly string[]
+			readonly baseLines: readonly string[]
+			readonly remoteLines: readonly string[]
+	  }
+
+function pushSegment(segments: Merge3Segment[], next: Merge3Segment): void {
+	if (next.kind === 'common') {
+		if (next.lines.length === 0) return
+		const prev = segments[segments.length - 1]
+		if (prev?.kind === 'common') {
+			const combined = prev.lines.slice()
+			appendRange(combined, next.lines, 0, next.lines.length)
+			segments[segments.length - 1] = { kind: 'common', lines: combined }
+			return
+		}
+	}
+	segments.push(next)
+}
+
 /**
- * Performs a 3-way merge using `o` as the common baseline, emitting Git-style
- * diff3 conflict markers (`<<<<<<<`, `|||||||`, `=======`, `>>>>>>>`) when
- * both sides diverge on an overlapping baseline region.
+ * Performs a structured 3-way line diff using `oInput` as the common baseline,
+ * returning ordered segments without serializing conflict markers.
  */
-export function mergeDiff3(
+export function diff3Segments(
 	aInput: string | readonly string[],
 	oInput: string | readonly string[],
 	bInput: string | readonly string[],
-	options: MergeDiff3Options = {},
-): { conflict: boolean; result: string[] } {
+	options: Diff3Options = {},
+): { conflict: boolean; segments: Merge3Segment[] } {
 	const excludeFalseConflicts = options.excludeFalseConflicts ?? true
 	const separator = options.stringSeparator ?? /\s+/
-	const label = options.label ?? {}
 
 	const aFull = splitLines(aInput, separator)
 	const oFull = splitLines(oInput, separator)
@@ -695,8 +713,10 @@ export function mergeDiff3(
 		bEnd -= 1
 	}
 
-	const result: string[] = []
-	appendRange(result, aFull, 0, prefix)
+	const segments: Merge3Segment[] = []
+	if (prefix > 0) {
+		pushSegment(segments, { kind: 'common', lines: aFull.slice(0, prefix) })
+	}
 
 	const a = aFull.slice(prefix, aEnd)
 	const o = oFull.slice(prefix, oEnd)
@@ -705,11 +725,6 @@ export function mergeDiff3(
 	const hunks = [...diffIndices(o, a, 'a'), ...diffIndices(o, b, 'b')].sort(
 		(x, y) => x.oStart - y.oStart,
 	)
-
-	const aSection = '<<<<<<<' + (label.a ? ` ${label.a}` : '')
-	const oSection = '|||||||' + (label.o ? ` ${label.o}` : '')
-	const xSection = '======='
-	const bSection = '>>>>>>>' + (label.b ? ` ${label.b}` : '')
 
 	let conflict = false
 	let currOffset = 0
@@ -727,14 +742,22 @@ export function mergeDiff3(
 		}
 
 		if (regionStart > currOffset) {
-			appendRange(result, o, currOffset, regionStart)
+			pushSegment(segments, {
+				kind: 'common',
+				lines: o.slice(currOffset, regionStart),
+			})
 		}
 
 		if (hunkIndex === groupEndStart) {
-			if (first.abLength > 0) {
-				const buf = first.ab === 'a' ? a : b
-				appendRange(result, buf, first.abStart, first.abStart + first.abLength)
-			}
+			const buf = first.ab === 'a' ? a : b
+			const lines =
+				first.abLength > 0
+					? buf.slice(first.abStart, first.abStart + first.abLength)
+					: []
+			pushSegment(segments, {
+				kind: first.ab === 'a' ? 'local' : 'remote',
+				lines,
+			})
 		} else {
 			let aMinStart = a.length
 			let aMaxEnd = -1
@@ -770,16 +793,15 @@ export function mergeDiff3(
 			const bE = bMaxEnd + (regionEnd - bMaxO)
 
 			if (excludeFalseConflicts && rangesEqual(a, aS, aE, b, bS, bE)) {
-				appendRange(result, a, aS, aE)
+				pushSegment(segments, { kind: 'common', lines: a.slice(aS, aE) })
 			} else {
 				conflict = true
-				result.push(aSection)
-				appendRange(result, a, aS, aE)
-				result.push(oSection)
-				appendRange(result, o, regionStart, regionEnd)
-				result.push(xSection)
-				appendRange(result, b, bS, bE)
-				result.push(bSection)
+				pushSegment(segments, {
+					kind: 'conflict',
+					localLines: a.slice(aS, aE),
+					baseLines: o.slice(regionStart, regionEnd),
+					remoteLines: b.slice(bS, bE),
+				})
 			}
 		}
 
@@ -787,9 +809,11 @@ export function mergeDiff3(
 	}
 
 	if (o.length > currOffset) {
-		appendRange(result, o, currOffset, o.length)
+		pushSegment(segments, { kind: 'common', lines: o.slice(currOffset) })
 	}
 
-	appendRange(result, aFull, aEnd, aFull.length)
-	return { conflict, result }
+	if (aEnd < aFull.length) {
+		pushSegment(segments, { kind: 'common', lines: aFull.slice(aEnd) })
+	}
+	return { conflict, segments }
 }
