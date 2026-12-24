@@ -1,5 +1,5 @@
 import { wrapLanguageModel } from 'ai'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import { createProviderFetch } from '~/ai/transport/provider-fetch'
 import { NUTSTORE_LLM_GATEWAY_PROVIDER_ID } from '~/consts'
 import i18n from '~/i18n'

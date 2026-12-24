@@ -1,21 +1,28 @@
 import createId from '~/utils/create-id'
 import { ButtonComponent, Modal, setIcon } from 'obsidian'
 import { listModels } from '~/ai/catalog/config'
-import type { AIModelModality } from '~/ai/core/types'
-import { NUTSTORE_LLM_GATEWAY_PROVIDER_ID } from '~/consts'
-import i18n from '~/i18n'
+import type { AIModelModality } from '~/migrations/versioned-types'
 import type {
 	NutstoreLlmGatewayCreditPackage,
 	NutstoreLlmGatewayUsage,
 	NutstoreLlmGatewayUsageWindow,
 } from '~/services/nutstore-llm-gateway.service'
+import { NUTSTORE_LLM_GATEWAY_PROVIDER_ID } from '~/consts'
+import i18n from '~/i18n'
 import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
 
 type NutstoreLlmGatewayTab = 'models' | 'usage'
-type RefreshStatus = 'idle' | 'loading' | 'success' | 'error'
+type RefreshState<T> =
+	| { status: 'idle'; latest?: never }
+	| { status: 'loading'; latest?: T }
+	| { status: 'success'; latest: T }
+	| { status: 'error'; latest?: T; message: string }
+
+type RefreshStatus = RefreshState<unknown>['status']
 
 const GATEWAY_PANEL_ID = 'nutstore-llm-gateway-panel'
+const GATEWAY_RECHARGE_URL = 'https://ai.jianguoyun.com/'
 
 interface ModelSummary {
 	id: string
@@ -106,16 +113,13 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	private readonly moduleScope
 	private readonly gateway
 	private activeTab: NutstoreLlmGatewayTab = 'usage'
-	private usage: NutstoreLlmGatewayUsage | null = null
-	private usageError: string | null = null
-	private usageLoading = false
-	private usageLoaded = false
-	private usageRefreshStatus: RefreshStatus = 'idle'
-	private usageUpdatedAt: number | null = null
-	private modelRefreshStatus: RefreshStatus = 'idle'
-	private modelRefreshError: string | null = null
-	private modelDiff: ModelListDiff | null = null
-	private modelsUpdatedAt: number | null = null
+	private usage: RefreshState<{
+		value: NutstoreLlmGatewayUsage
+		updatedAt: number
+	}> = { status: 'idle' }
+	private models: RefreshState<{ diff: ModelListDiff; updatedAt: number }> = {
+		status: 'idle',
+	}
 	private active = false
 
 	constructor(
@@ -137,7 +141,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private get isBusy() {
-		return this.usageLoading || this.modelRefreshStatus === 'loading'
+		return this.usage.status === 'loading' || this.models.status === 'loading'
 	}
 
 	private getCurrentModels(): ModelSummary[] {
@@ -157,11 +161,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			return
 		}
 		this.activeTab = tab
-		if (tab === 'usage' && !this.usageLoaded) {
-			void this.loadUsage()
-		} else {
-			this.render()
-		}
+		this.render()
 		this.focusTab(tab)
 	}
 
@@ -191,74 +191,70 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private async loadUsage() {
-		if (this.isBusy) {
-			return
-		}
-		this.usageLoading = true
-		this.usageError = null
-		this.usageRefreshStatus = 'loading'
+		if (this.isBusy) return
+		const { latest } = this.usage
+		this.usage = { status: 'loading', latest }
 		this.render()
 		try {
-			this.usage = await this.gateway.getUsage()
-			this.usageLoaded = true
-			this.usageUpdatedAt = Date.now()
-			this.usageRefreshStatus = 'success'
+			const value = await this.gateway.getUsage()
+			this.usage = {
+				status: 'success',
+				latest: { value, updatedAt: Date.now() },
+			}
 		} catch (error) {
 			if (this.moduleScope.signal.aborted) return
-			this.usageLoaded = true
-			this.usageError =
-				error instanceof Error
-					? error.message
-					: i18n.t('settings.ai.nutstoreLlmGateway.usage.loadFailed')
-			this.usageRefreshStatus = 'error'
-		} finally {
-			this.usageLoading = false
-			if (this.active) {
-				this.render()
+			this.usage = {
+				status: 'error',
+				latest,
+				message:
+					error instanceof Error
+						? error.message
+						: i18n.t('settings.ai.nutstoreLlmGateway.usage.loadFailed'),
 			}
 		}
+		this.render()
 	}
 
 	private async updateModels() {
-		if (this.isBusy) {
-			return
-		}
+		if (this.isBusy) return
 		const previousModels = this.getCurrentModels()
-		this.modelRefreshStatus = 'loading'
-		this.modelRefreshError = null
-		this.modelDiff = null
+		let { latest } = this.models
+		this.models = { status: 'loading', latest }
 		this.render()
 		try {
 			const refreshed = await this.gateway.refreshModels({
 				removeOnAuthError: true,
 			})
 			if (refreshed) {
-				const diff = compareModels(previousModels, this.getCurrentModels())
-				this.modelDiff = diff.added.length || diff.removed.length ? diff : null
-				this.modelsUpdatedAt = Date.now()
+				latest = {
+					diff: compareModels(previousModels, this.getCurrentModels()),
+					updatedAt: Date.now(),
+				}
 			}
 			await this.onModelsUpdated()
-			if (!refreshed) {
-				this.modelRefreshStatus = 'error'
-				this.modelRefreshError = i18n.t(
-					'settings.ai.nutstoreLlmGateway.errors.authorizationRequired',
-				)
-				return
-			}
-			this.modelRefreshStatus = 'success'
+			this.models =
+				refreshed && latest
+					? { status: 'success', latest }
+					: {
+							status: 'error',
+							latest,
+							message: i18n.t(
+								'settings.ai.nutstoreLlmGateway.errors.authorizationRequired',
+							),
+						}
 		} catch (error) {
 			if (this.moduleScope.signal.aborted) return
 			logger.error(error)
-			this.modelRefreshStatus = 'error'
-			this.modelRefreshError =
-				error instanceof Error
-					? error.message
-					: i18n.t('settings.ai.nutstoreLlmGateway.errors.refreshFailed')
-		} finally {
-			if (this.active) {
-				this.render()
+			this.models = {
+				status: 'error',
+				latest,
+				message:
+					error instanceof Error
+						? error.message
+						: i18n.t('settings.ai.nutstoreLlmGateway.errors.refreshFailed'),
 			}
 		}
+		this.render()
 	}
 
 	private render() {
@@ -268,17 +264,21 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 		const { contentEl } = this
 		contentEl.empty()
-		const container = contentEl.createDiv({ cls: 'nutstore-llm-usage' })
+		const container = contentEl.createDiv({
+			cls: ':uno: flex flex-col w-full h-full min-w-0 min-h-0 gap-3.5',
+		})
 		const tabList = container.createDiv({
-			cls: 'nutstore-llm-gateway__tabs',
+			cls: ':uno: flex shrink-0 gap-1 border-b border-b-solid border-[var(--background-modifier-border)]',
 		})
 		tabList.setAttribute('role', 'tablist')
 		this.titleEl.id ||= createId('accessible-label')
 		tabList.setAttribute('aria-labelledby', this.titleEl.id)
-		this.renderTab(tabList, 'usage', 'usage')
-		this.renderTab(tabList, 'models', 'models')
+		this.renderTab(tabList, 'usage')
+		this.renderTab(tabList, 'models')
 
-		const panel = container.createDiv({ cls: 'nutstore-llm-gateway__panel' })
+		const panel = container.createDiv({
+			cls: ':uno: flex flex-1 flex-col min-w-0 min-h-0 gap-3.5 overflow-y-auto overscroll-contain',
+		})
 		panel.setAttribute('role', 'tabpanel')
 		panel.setAttribute('id', GATEWAY_PANEL_ID)
 		panel.setAttribute(
@@ -292,14 +292,10 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 	}
 
-	private renderTab(
-		parent: HTMLElement,
-		tab: NutstoreLlmGatewayTab,
-		label: 'models' | 'usage',
-	) {
+	private renderTab(parent: HTMLElement, tab: NutstoreLlmGatewayTab) {
 		const selected = this.activeTab === tab
 		const button = new ButtonComponent(parent)
-			.setButtonText(i18n.t(`settings.ai.nutstoreLlmGateway.tabs.${label}`))
+			.setButtonText(i18n.t(`settings.ai.nutstoreLlmGateway.tabs.${tab}`))
 			.setDisabled(this.isBusy && !selected)
 			.onClick(() => this.selectTab(tab))
 		button.buttonEl.addClass('nutstore-llm-gateway__tab')
@@ -319,42 +315,50 @@ export default class NutstoreLlmGatewayModal extends Modal {
 
 	private renderModels(parent: HTMLElement) {
 		const models = this.getCurrentModels()
-		const toolbar = parent.createDiv({ cls: 'nutstore-llm-models__toolbar' })
+		const toolbar = parent.createDiv({
+			cls: ':uno: flex items-start justify-between gap-3',
+		})
 		this.renderPanelHeading(
 			toolbar,
 			i18n.t('settings.ai.nutstoreLlmGateway.models.available'),
-			this.modelsUpdatedAt,
+			this.models.latest?.updatedAt,
 			'settings.ai.nutstoreLlmGateway.models.updatedAt',
 			models.length,
 		)
-		const actions = toolbar.createDiv({ cls: 'nutstore-llm-usage__actions' })
+		const actions = toolbar.createDiv({
+			cls: ':uno: flex flex-wrap justify-end gap-1.5',
+		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getModelRefreshButtonText())
-			.setIcon(this.getRefreshIcon(this.modelRefreshStatus, 'refresh-cw'))
+			.setIcon(this.getRefreshIcon(this.models.status, 'refresh-cw'))
 			.setDisabled(this.isBusy)
 			.onClick(() => void this.updateModels())
-		this.setRefreshButtonState(refreshButton.buttonEl, this.modelRefreshStatus)
+		this.setRefreshButtonState(refreshButton.buttonEl, this.models.status)
 
-		if (this.modelRefreshError) {
+		if (this.models.status === 'error') {
 			parent
 				.createDiv({
-					cls: 'nutstore-llm-usage__inline-error',
-					text: this.modelRefreshError,
+					cls: ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]',
+					text: this.models.message,
 				})
 				.setAttribute('role', 'alert')
 		}
-		if (this.modelDiff) {
-			this.renderModelDiff(parent, this.modelDiff)
+		if (this.models.status === 'success') {
+			const { diff } = this.models.latest
+			if (diff.added.length || diff.removed.length)
+				this.renderModelDiff(parent, diff)
 		}
 
 		if (!models.length) {
 			parent.createDiv({
-				cls: 'nutstore-llm-usage__state',
+				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.models.empty'),
 			})
 			return
 		}
-		const grid = parent.createDiv({ cls: 'nutstore-llm-models__grid' })
+		const grid = parent.createDiv({
+			cls: ':uno: grid grid-cols-1 gap-2 content-start',
+		})
 		grid.setAttribute('role', 'list')
 		for (const model of models) {
 			this.renderModelCard(grid, model)
@@ -362,23 +366,27 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private renderModelCard(parent: HTMLElement, model: ModelSummary) {
-		const card = parent.createDiv({ cls: 'nutstore-llm-models__card' })
+		const card = parent.createDiv({
+			cls: ':uno: nutstore-llm-models__card flex min-w-0 items-center justify-between gap-4 px-3.5 py-2.5 border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)]',
+		})
 		card.setAttribute('role', 'listitem')
 
-		const identity = card.createDiv({ cls: 'nutstore-llm-models__identity' })
+		const identity = card.createDiv({
+			cls: ':uno: flex min-w-0 flex-auto flex-col gap-0.5',
+		})
 		identity.createDiv({
-			cls: 'nutstore-llm-models__name',
+			cls: ':uno: min-w-0 text-size-[var(--font-ui-medium)] font-semibold leading-[1.35] break-words',
 			text: model.name,
 		})
 		identity
 			.createEl('code', {
-				cls: 'nutstore-llm-models__id',
+				cls: ':uno: nutstore-llm-models__id min-w-0 text-[var(--text-muted)] font-mono text-size-[var(--font-ui-smaller)] leading-[1.35] break-words',
 				text: model.id,
 			})
 			.setAttribute('title', model.id)
 
 		const modalities = card.createDiv({
-			cls: 'nutstore-llm-models__modalities',
+			cls: ':uno: nutstore-llm-models__modalities flex min-w-0 flex-[0_1_auto] flex-wrap items-center justify-end gap-1.5 max-w-[60%]',
 		})
 		modalities.setAttribute(
 			'aria-label',
@@ -386,7 +394,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		)
 		if (!model.inputModalities.length) {
 			modalities.createSpan({
-				cls: 'nutstore-llm-models__modality-empty',
+				cls: ':uno: text-[var(--text-faint)]',
 				text: '—',
 			})
 			return
@@ -396,10 +404,10 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		for (let index = model.inputModalities.length - 1; index >= 0; index--) {
 			const modality = model.inputModalities[index]
 			const chip = modalities.createSpan({
-				cls: `nutstore-llm-models__modality nutstore-llm-models__modality--${modality}`,
+				cls: `:uno: nutstore-llm-models__modality nutstore-llm-models__modality--${modality} inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-size-[var(--font-ui-smaller)] leading-[1.5] whitespace-nowrap`,
 			})
 			const icon = chip.createSpan({
-				cls: 'nutstore-llm-models__modality-icon',
+				cls: ':uno: inline-flex text-inherit [&_svg]:w-[0.8rem] [&_svg]:h-[0.8rem]',
 			})
 			icon.setAttribute('aria-hidden', 'true')
 			setIcon(icon, INPUT_MODALITY_ICONS[modality])
@@ -412,7 +420,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private getModelRefreshButtonText() {
-		switch (this.modelRefreshStatus) {
+		switch (this.models.status) {
 			case 'loading':
 				return i18n.t('settings.ai.nutstoreLlmGateway.usage.updatingModels')
 			case 'success':
@@ -423,7 +431,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private getUsageRefreshButtonText() {
-		switch (this.usageRefreshStatus) {
+		switch (this.usage.status) {
 			case 'loading':
 				return i18n.t('settings.ai.nutstoreLlmGateway.usage.refreshing')
 			case 'success':
@@ -462,24 +470,28 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private renderModelDiff(parent: HTMLElement, diff: ModelListDiff) {
-		const section = parent.createDiv({ cls: 'nutstore-llm-models__changes' })
+		const section = parent.createDiv({
+			cls: ':uno: overflow-hidden border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)]',
+		})
 		const heading = section.createDiv({
-			cls: 'nutstore-llm-models__changes-heading',
+			cls: ':uno: flex items-center justify-between gap-3 px-3 py-2 bg-[var(--background-secondary)]',
 		})
 		heading.createDiv({
-			cls: 'nutstore-llm-usage__section-title',
+			cls: ':uno: m-0 text-size-[var(--font-ui-small)] font-semibold',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.models.changes'),
 		})
 		heading.createDiv({
-			cls: 'nutstore-llm-models__change-counts',
+			cls: ':uno: text-[var(--text-muted)] font-mono text-size-[var(--font-ui-small)]',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.models.diffSummary', {
 				added: diff.added.length,
 				removed: diff.removed.length,
 			}),
 		})
-		const hunk = section.createDiv({ cls: 'nutstore-llm-models__hunk' })
+		const hunk = section.createDiv({
+			cls: ':uno: overflow-hidden font-mono text-size-[var(--font-ui-small)] leading-[1.6]',
+		})
 		hunk.createDiv({
-			cls: 'nutstore-llm-models__hunk-header',
+			cls: ':uno: px-3 py-1 bg-[var(--background-secondary-alt)] text-[var(--text-muted)]',
 			text: `@@ -${diff.beforeCount} +${diff.afterCount} @@`,
 		})
 		for (const model of diff.removed) {
@@ -496,14 +508,14 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		model: ModelSummary,
 	) {
 		const line = parent.createDiv({
-			cls: `nutstore-llm-models__diff-line nutstore-llm-models__diff-line--${kind}`,
+			cls: `:uno: nutstore-llm-models__diff-line--${kind} grid grid-cols-[2rem_minmax(0,1fr)] gap-1 px-3 py-0.5`,
 		})
 		line.createSpan({
-			cls: 'nutstore-llm-models__diff-marker',
+			cls: ':uno: nutstore-llm-models__diff-marker text-center',
 			text: kind === 'add' ? '+' : '−',
 		})
 		line.createSpan({
-			cls: 'nutstore-llm-models__diff-label',
+			cls: ':uno: min-w-0 break-words',
 			text: modelLabel(model),
 		})
 	}
@@ -511,18 +523,25 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	private renderPanelHeading(
 		toolbar: HTMLElement,
 		title: string,
-		updatedAt: number | null,
+		updatedAt: number | undefined,
 		updatedAtKey:
 			| 'settings.ai.nutstoreLlmGateway.usage.updatedAt'
 			| 'settings.ai.nutstoreLlmGateway.models.updatedAt',
 		count?: number,
 	) {
-		const heading = toolbar.createDiv({ cls: 'nutstore-llm-panel__heading' })
-		const titleRow = heading.createDiv({ cls: 'nutstore-llm-panel__title-row' })
-		titleRow.createDiv({ cls: 'nutstore-llm-panel__title', text: title })
+		const heading = toolbar.createDiv({
+			cls: ':uno: flex flex-1 flex-col items-start min-w-0 gap-0.5',
+		})
+		const titleRow = heading.createDiv({
+			cls: ':uno: flex min-w-0 items-center gap-2',
+		})
+		titleRow.createDiv({
+			cls: ':uno: text-size-[var(--font-ui-medium)] font-semibold',
+			text: title,
+		})
 		if (count !== undefined) {
 			titleRow.createDiv({
-				cls: 'nutstore-llm-panel__count',
+				cls: ':uno: px-1.5 rounded-full bg-[var(--background-modifier-hover)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] font-medium leading-[1.6]',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.models.count', {
 					count,
 				}),
@@ -530,7 +549,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 		if (updatedAt) {
 			heading.createDiv({
-				cls: 'nutstore-llm-panel__updated-at',
+				cls: ':uno: min-w-0 text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 				text: i18n.t(updatedAtKey, {
 					time: new Date(updatedAt).toLocaleTimeString(),
 				}),
@@ -539,92 +558,97 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private renderUsage(parent: HTMLElement) {
-		const toolbar = parent.createDiv({ cls: 'nutstore-llm-usage__toolbar' })
+		const toolbar = parent.createDiv({
+			cls: ':uno: flex items-start justify-between gap-3',
+		})
 		this.renderPanelHeading(
 			toolbar,
 			i18n.t('settings.ai.nutstoreLlmGateway.usage.overviewTitle'),
-			this.usageUpdatedAt,
+			this.usage.latest?.updatedAt,
 			'settings.ai.nutstoreLlmGateway.usage.updatedAt',
 		)
-		const actions = toolbar.createDiv({ cls: 'nutstore-llm-usage__actions' })
+		const actions = toolbar.createDiv({
+			cls: ':uno: flex flex-wrap justify-end gap-1.5',
+		})
+		actions.createEl('a', {
+			cls: ':uno: external-link inline-flex items-center self-center whitespace-nowrap',
+			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.recharge'),
+			href: GATEWAY_RECHARGE_URL,
+			attr: { target: '_blank', rel: 'noopener noreferrer' },
+		})
 		const refreshButton = new ButtonComponent(actions)
 			.setButtonText(this.getUsageRefreshButtonText())
-			.setIcon(this.getRefreshIcon(this.usageRefreshStatus, 'refresh-cw'))
+			.setIcon(this.getRefreshIcon(this.usage.status, 'refresh-cw'))
 			.setDisabled(this.isBusy)
 			.onClick(() => void this.loadUsage())
-		this.setRefreshButtonState(refreshButton.buttonEl, this.usageRefreshStatus)
+		this.setRefreshButtonState(refreshButton.buttonEl, this.usage.status)
 
-		if (this.usageError && !this.usage) {
+		const usage = this.usage.latest?.value
+		if (this.usage.status === 'error') {
 			parent
 				.createDiv({
-					cls: 'nutstore-llm-usage__state nutstore-llm-usage__state--error',
-					text: this.usageError,
+					cls: usage
+						? ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]'
+						: ':uno: p-4 text-[var(--text-error)] text-center',
+					text: this.usage.message,
 				})
 				.setAttribute('role', 'alert')
-			return
 		}
-		if (!this.usage && this.usageLoading) {
+		if (!usage && this.usage.status === 'loading') {
 			parent.createDiv({
-				cls: 'nutstore-llm-usage__state',
+				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.loading'),
 			})
-			return
 		}
-		if (!this.usage) {
-			return
-		}
-		if (this.usageError) {
-			parent
-				.createDiv({
-					cls: 'nutstore-llm-usage__inline-error',
-					text: this.usageError,
-				})
-				.setAttribute('role', 'alert')
-		}
+		if (!usage) return
 
-		const creditUsage = this.usage.credit_usage
+		const creditUsage = usage.credit_usage
 		const grantPackages = creditUsage?.grant_packages?.filter(
 			(creditPackage) => creditPackage.status === 'active',
 		)
 		const topupPackages = creditUsage?.topup_packages?.filter(
 			(creditPackage) => creditPackage.status === 'active',
 		)
-		const hasAvailableCredit = typeof this.usage.available_credit === 'number'
+		const hasAvailableCredit = typeof usage.available_credit === 'number'
 		const hasUsage =
 			hasAvailableCredit ||
-			!!this.usage.unbilled_requests ||
+			!!usage.unbilled_requests ||
 			!!creditUsage?.monthly ||
 			(grantPackages?.length ?? 0) > 0 ||
 			(topupPackages?.length ?? 0) > 0
 		if (!hasUsage) {
 			parent.createDiv({
-				cls: 'nutstore-llm-usage__state',
+				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.empty'),
 			})
 			return
 		}
 
-		const overview = parent.createDiv({ cls: 'nutstore-llm-usage__overview' })
+		const overview = parent.createDiv({
+			cls: ':uno: overflow-hidden border border-solid border-[var(--background-modifier-border)] rounded-[var(--radius-m)] bg-[var(--background-secondary)]',
+		})
 		if (hasAvailableCredit) {
 			const summary = overview.createDiv({
-				cls: 'nutstore-llm-usage__summary',
+				cls: ':uno: nutstore-llm-usage__summary flex items-center justify-between gap-3 px-4 py-3',
 			})
 			summary.createDiv({
-				cls: 'nutstore-llm-usage__summary-label',
+				cls: ':uno: font-semibold',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.availableCredit'),
 			})
 			summary.createDiv({
-				cls: 'nutstore-llm-usage__summary-value',
-				text: formatNumber(this.usage.available_credit!),
+				cls: ':uno: text-[var(--interactive-accent)] text-size-[var(--font-ui-large)] font-bold',
+				text: formatNumber(usage.available_credit!),
 			})
 		}
-		const details = overview.createDiv({ cls: 'nutstore-llm-usage__details' })
-		if (this.usage.unbilled_requests) {
+		const details = overview.createDiv({
+			cls: ':uno: nutstore-llm-usage__details flex flex-col',
+		})
+		if (usage.unbilled_requests) {
 			const section = this.createSection(
 				details,
 				i18n.t('settings.ai.nutstoreLlmGateway.usage.requestLimit'),
 			)
-			this.renderWindow(section, this.usage.unbilled_requests)
+			this.renderWindow(section, usage.unbilled_requests)
 		}
 		if (creditUsage?.monthly) {
 			const section = this.createSection(
@@ -646,9 +670,11 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private createSection(parent: HTMLElement, title: string) {
-		const section = parent.createDiv({ cls: 'nutstore-llm-usage__section' })
+		const section = parent.createDiv({
+			cls: ':uno: flex flex-col gap-1 px-4 py-2.5 border-b border-b-solid border-[var(--background-modifier-border)] last:border-b-0',
+		})
 		section.createDiv({
-			cls: 'nutstore-llm-usage__section-title',
+			cls: ':uno: m-0 text-size-[var(--font-ui-small)] font-semibold',
 			text: title,
 		})
 		return section
@@ -662,25 +688,29 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			window.remaining_percentage,
 			window.limit,
 		)
-		const card = parent.createDiv({ cls: 'nutstore-llm-usage__card' })
+		const card = parent.createDiv({
+			cls: ':uno: nutstore-llm-usage__card flex flex-col gap-1.5 pt-0.5 pb-1.5',
+		})
 		this.renderProgress(card, usedPercent)
-		const metrics = card.createDiv({ cls: 'nutstore-llm-usage__metrics' })
+		const metrics = card.createDiv({
+			cls: ':uno: flex flex-wrap items-center justify-between gap-3',
+		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__amount',
+			cls: ':uno: text-size-[var(--font-ui-small)] font-medium',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.requestCount', {
 				used: formatNumber(window.used),
 				total: formatNumber(window.limit),
 			}),
 		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__percentage',
+			cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.usedPercent', {
 				percent: usedPercent,
 			}),
 		})
 		if (window.next_reset_at) {
 			card.createDiv({
-				cls: 'nutstore-llm-usage__detail',
+				cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.35]',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.resetsAt', {
 					time: formatDate(window.next_reset_at),
 				}),
@@ -712,25 +742,29 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			creditPackage.remaining_percentage,
 			creditPackage.total_credit,
 		)
-		const card = parent.createDiv({ cls: 'nutstore-llm-usage__card' })
+		const card = parent.createDiv({
+			cls: ':uno: nutstore-llm-usage__card flex flex-col gap-1.5 pt-0.5 pb-1.5',
+		})
 		this.renderProgress(card, usedPercent)
-		const metrics = card.createDiv({ cls: 'nutstore-llm-usage__metrics' })
+		const metrics = card.createDiv({
+			cls: ':uno: flex flex-wrap items-center justify-between gap-3',
+		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__amount',
+			cls: ':uno: text-size-[var(--font-ui-small)] font-medium',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.creditAmount', {
 				used: formatNumber(creditPackage.used_credit),
 				total: formatNumber(creditPackage.total_credit),
 			}),
 		})
 		metrics.createDiv({
-			cls: 'nutstore-llm-usage__percentage',
+			cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.usedPercent', {
 				percent: usedPercent,
 			}),
 		})
 		if (creditPackage.expires_at) {
 			card.createDiv({
-				cls: 'nutstore-llm-usage__detail',
+				cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.35]',
 				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.expiresAt', {
 					time: formatDate(creditPackage.expires_at),
 				}),
@@ -740,7 +774,7 @@ export default class NutstoreLlmGatewayModal extends Modal {
 
 	private renderProgress(parent: HTMLElement, percent: number) {
 		const bar = parent.createDiv({
-			cls: 'nutstore-llm-usage__bar',
+			cls: ':uno: relative h-[0.55rem] overflow-hidden rounded-full bg-[var(--background-primary)]',
 		})
 		bar.setAttribute('role', 'progressbar')
 		bar.setAttribute('aria-valuemin', '0')
@@ -754,7 +788,9 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			}),
 		)
 		bar.setAttribute('aria-labelledby', label.id)
-		const fill = bar.createDiv({ cls: 'nutstore-llm-usage__bar-fill' })
+		const fill = bar.createDiv({
+			cls: ':uno: absolute inset-y-0 left-0 rounded-[inherit] bg-[var(--interactive-accent)] transition-[width] duration-250 ease',
+		})
 		fill.style.width = `${percent}%`
 	}
 

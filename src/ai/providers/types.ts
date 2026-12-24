@@ -1,5 +1,5 @@
 import type { LanguageModel } from 'ai'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 
 export interface ResolvedLanguageModel {
 	model: LanguageModel

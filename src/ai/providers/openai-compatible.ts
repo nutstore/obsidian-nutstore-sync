@@ -6,7 +6,7 @@ import {
 } from './common'
 import { getProviderDefaultBaseURL } from './defaults'
 import type { AIProviderResolver } from './types'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import i18n from '~/i18n'
 
 function getBaseURL(provider: AIProviderConfig) {
