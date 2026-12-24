@@ -1,6 +1,9 @@
 import { diff_match_patch } from 'diff-match-patch'
 import { decodeReversibleFileSnapshot } from './reversible-content'
-import type { ReversibleFileSnapshot, ReversibleToolOp } from '../types'
+import type {
+	ReversibleFileSnapshot,
+	ReversibleToolOp,
+} from '~/migrations/versioned-types'
 
 const CONTEXT_LINES = 2
 

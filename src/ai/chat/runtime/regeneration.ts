@@ -1,9 +1,5 @@
-import type {
-	AppUIMessage,
-	ReversibleToolOp,
-	ToolTiming,
-} from '~/ai/chat/types'
-import type { ChatSessionIndexItem } from '~/ai/chat/domain'
+import type { AppUIMessage, ChatSessionIndexItem } from '~/ai/chat/types'
+import type { ReversibleToolOp, ToolTiming } from '~/migrations/versioned-types'
 
 export interface RegenerationTransaction {
 	targetMessageId: string

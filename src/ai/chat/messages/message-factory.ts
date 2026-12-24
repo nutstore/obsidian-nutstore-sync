@@ -1,18 +1,18 @@
 import type { DynamicToolUIPart, ModelMessage } from 'ai'
-import type { ChatSession } from '~/ai/chat/domain'
-import { getMasterAgent } from '~/ai/chat/domain'
 import type {
+	ChatSession,
 	AppUIMessage,
 	ChatAgentState,
-	ContextCheckpointData,
 	ChatMessageMeta,
+} from '~/ai/chat/types'
+import type {
+	ContextCheckpointData,
 	ChatTodoItem,
 	ReversibleToolOp,
-} from '~/ai/chat/types'
-import {
-	copyUserContextItems,
-	type UserContextItem,
-} from '~/ai/chat/context/user-context'
+	UserContextItem,
+} from '~/migrations/versioned-types'
+import { getMasterAgent } from '~/ai/chat/domain'
+import { copyUserContextItems } from '~/ai/chat/context/user-context'
 import {
 	captureWorkspaceContexts,
 	computeChangedContexts,

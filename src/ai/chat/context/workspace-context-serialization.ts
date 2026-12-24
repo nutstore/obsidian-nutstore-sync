@@ -1,6 +1,6 @@
 import { encode } from '@toon-format/toon'
-import type { WorkspaceContextDelta } from '~/ai/chat/types'
 import type { MemoryEntry } from '~/ai/memory/memory-note'
+import type { WorkspaceContextDelta } from '~/migrations/versioned-types'
 
 /**
  * Storage retains deltas and hashes; the model receives only changed values.

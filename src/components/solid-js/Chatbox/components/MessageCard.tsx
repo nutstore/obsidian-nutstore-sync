@@ -188,7 +188,7 @@ export function MessageCard(props: {
 	return (
 		<div
 			class={[
-				'ns-message-card',
+				':uno: ns-message-card flex flex-col min-w-0',
 				props.item.message.role === 'user'
 					? 'ns-message-card--user'
 					: props.item.message.role === 'assistant'
@@ -206,15 +206,15 @@ export function MessageCard(props: {
 					!props.process && props.item.showHeader && !isSystemNotification()
 				}
 			>
-				<div class="ns-message-header">
-					<div class="ns-message-role-badge">
+				<div class=":uno: flex items-center justify-between gap-2 mb-1.5 px-0.5 text-size-[var(--font-ui-smaller)] text-[var(--text-muted)]">
+					<div class=":uno: inline-flex items-center gap-1.5 min-w-0 font-semibold text-[var(--text-normal)]">
 						<span
 							class={`:uno: ${roleIconClass()} size-3.5 shrink-0 ns-message-role-icon`}
 							aria-hidden="true"
 						/>
-						<span class="ns-message-role-name">{roleLabel()}</span>
+						<span class=":uno: truncate">{roleLabel()}</span>
 					</div>
-					<span class="ns-message-time">
+					<span class=":uno: shrink-0 text-[var(--text-faint)] text-[11px] tabular-nums">
 						{formatTime(props.item.createdAt)}
 					</span>
 				</div>
@@ -259,8 +259,8 @@ export function MessageCard(props: {
 						props.item.message.role === 'user')
 				}
 			>
-				<div class="ns-message-footer">
-					<div class="ns-message-actions">
+				<div class=":uno: flex items-center justify-between gap-2 mt-1 px-0.5">
+					<div class=":uno: ns-message-actions flex items-center gap-0.5">
 						<CopyButton getText={getText} />
 						<Show when={props.onDeleteMessage}>
 							<button
@@ -314,7 +314,9 @@ export function MessageCard(props: {
 						</Show>
 					</div>
 					<Show when={props.item.message.role === 'assistant' && usageText()}>
-						<div class="ns-message-usage">{usageText()}</div>
+						<div class=":uno: text-[var(--text-faint)] text-[11px] tabular-nums">
+							{usageText()}
+						</div>
 					</Show>
 				</div>
 			</Show>

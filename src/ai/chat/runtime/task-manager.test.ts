@@ -14,8 +14,8 @@ import {
 } from '~/ai/chat/runtime/master-turn-scheduler'
 import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-execution'
 import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import type { ToolCallRepeatState } from '~/ai/core/tool-call-repeat'
-import type { AIProviderConfig } from '~/ai/core/types'
 import { BASH_TMP_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
 
 const writeTaskResult = vi.hoisted(() => vi.fn(async () => undefined))
@@ -499,11 +499,11 @@ describe('TaskManager parent notifications and execution lifecycle', () => {
 			model: { providerId: 'provider', modelId: 'model' },
 		})
 		f.state.runtimeBySessionId.set(f.session.id, {
-			runState: 'thinking',
 			draft: { text: '', userContext: [] },
 			scheduler: {
 				...createMasterTurnScheduler(),
 				active: {
+					phase: 'thinking',
 					inputs: [
 						{
 							turnId: 'T1',
@@ -679,11 +679,11 @@ describe('TaskManager parent notifications and execution lifecycle', () => {
 			model: { providerId: 'provider', modelId: 'model' },
 		})
 		f.state.runtimeBySessionId.set(f.session.id, {
-			runState: 'thinking',
 			draft: { text: '', userContext: [] },
 			scheduler: {
 				...createMasterTurnScheduler(),
 				active: {
+					phase: 'thinking',
 					inputs: [
 						{
 							turnId: 'T1',

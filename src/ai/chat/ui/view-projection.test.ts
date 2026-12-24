@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatSession } from '~/ai/chat/domain'
-import type { ChatAgentState } from '~/ai/chat/types'
+import type { ChatSession, ChatAgentState } from '~/ai/chat/types'
 import {
 	createEmptyMasterAgent,
 	uiMessagesToModelMessages,

@@ -9,8 +9,6 @@ import {
 export const MAX_TASK_DEPTH = 2
 export const MAX_CONCURRENT_TASKS_PER_SESSION = 3
 export const MAX_INLINE_FILE_BYTES = 20 * 1024
-export const CHAT_META_KEY = 'chat_meta'
-export const CHAT_INDEX_KEY = 'chat_index'
 
 /**
  * The compression directive, delivered as the FINAL user message after the

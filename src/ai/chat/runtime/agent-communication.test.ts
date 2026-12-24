@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { createAIRuntimeHarness } from '@test/harness/ai-runtime-harness'
 import { createDeferred, flushUntil } from '@test/harness/async-scheduler'
-import { getSessionSubagents, type ChatSession } from '~/ai/chat/domain'
+import { getSessionSubagents } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 import {
 	consumePendingInputs,
 	hasPendingInputs,
@@ -376,7 +377,7 @@ describe('session agent communication', () => {
 		expect(h.master.pendingInputs).toHaveLength(1)
 	})
 
-	it('rehydrates inboxes and result history without executing, and deduplicates consumed legacy results', async () => {
+	it('rehydrates inboxes and result history without executing, and deduplicates consumed v162 results', async () => {
 		const h = harness()
 		const child = await h.spawn()
 		await h.manager.sendMessage(h.address(), child.id, TEXT, true)
@@ -394,9 +395,9 @@ describe('session agent communication', () => {
 		expect(h.runTurn).toHaveBeenCalledTimes(calls)
 		restoredChild.executions = undefined
 		restoredChild.executionId = undefined
-		restoredChild.resultPath = '/legacy/结果 Result 🌿.txt'
+		restoredChild.resultPath = '/v162/结果 Result 🌿.txt'
 		restored.subagents.master.timeline.push({
-			id: 'legacy-notice',
+			id: 'v162-notice',
 			role: 'user',
 			parts: [
 				{

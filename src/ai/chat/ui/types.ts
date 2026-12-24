@@ -3,12 +3,14 @@ import type {
 	AppUIMessage,
 	ChatRunState,
 	ChatSubmission,
-	ChatAgentStatus,
 } from '~/ai/chat/types'
+import type {
+	ChatAgentStatus,
+	UserContextItem,
+	AIModelConfig,
+} from '~/migrations/versioned-types'
 import type { LanguageModelUsage } from 'ai'
-import type { UserContextItem } from '~/ai/chat/context/user-context'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
-import type { AIModelConfig } from '~/ai/core/types'
 
 interface ChatModelOption {
 	id: string

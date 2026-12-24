@@ -1,8 +1,9 @@
 import { tool } from 'ai'
 import * as z from 'zod/mini'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
+import type { ChatTodoItem } from '~/migrations/versioned-types'
 import { findLatestTodos } from '~/ai/chat/domain'
-import { chatTodoItemSchema, type ChatTodoItem } from '~/ai/chat/types'
+import { chatTodoItemSchema } from '~/migrations/versioned-types/chat-session'
 import { recordMetadataDep, sessionDep } from './tool-context'
 
 export const todoWriteInputSchema = z.object({

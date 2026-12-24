@@ -3,13 +3,11 @@ import type {
 	AppUIMessage,
 	ChatDisplayBlock,
 	ChatDisplayContentBlock,
+	ChatSession,
 } from '~/ai/chat/types'
+import type { UserContextItem } from '~/migrations/versioned-types'
 import { v7 as uuidv7 } from 'uuid'
-import type { ChatSession } from '~/ai/chat/domain'
-import {
-	formatUserContext,
-	type UserContextItem,
-} from '~/ai/chat/context/user-context'
+import { formatUserContext } from '~/ai/chat/context/user-context'
 import {
 	imageFilePartSrc,
 	isImageFilePart,

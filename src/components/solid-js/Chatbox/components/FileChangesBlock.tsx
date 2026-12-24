@@ -6,7 +6,7 @@ import {
 	type FileDiffLine,
 	type FileDiffSegment,
 } from '~/ai/chat/messages/file-diff'
-import type { ReversibleToolOp } from '~/ai/chat/types'
+import type { ReversibleToolOp } from '~/migrations/versioned-types'
 import { t } from '../../i18n'
 import { CollapsibleBlock } from './CollapsibleBlock'
 

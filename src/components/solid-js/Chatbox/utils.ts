@@ -1,4 +1,4 @@
-import type { SystemNotificationData } from '~/ai/chat/types'
+import type { SystemNotificationData } from '~/migrations/versioned-types'
 import type { ChatDisplayToolCallBlock, ChatRunState } from '~/ai/chat/types'
 export { formatDuration } from '~/utils/format-duration'
 import { describeMemoryEdit } from '~/ai/memory/memory-note'
@@ -33,7 +33,7 @@ interface ChatInputKeyEvent {
 	key: string
 	shiftKey: boolean
 	isComposing: boolean
-	/** Legacy WebKit/IME composition sentinel. */
+	/** V162 WebKit/IME composition sentinel. */
 	keyCode: number
 }
 

@@ -1,7 +1,7 @@
 import { tool } from 'ai'
 import * as z from 'zod/mini'
 import type { TaskOrigin } from '~/ai/chat/runtime/master-turn-scheduler'
-import type { ChatAgentStatus } from '~/ai/chat/types'
+import type { ChatAgentStatus } from '~/migrations/versioned-types'
 import { agentIdDep, sessionDep } from './tool-context'
 
 export interface AgentAddress {

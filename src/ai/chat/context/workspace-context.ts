@@ -1,7 +1,8 @@
 import type { App, WorkspaceLeaf } from 'obsidian'
 import { hash as hashObject } from 'ohash'
 
-import type { AppUIMessage, WorkspaceContextDelta } from '~/ai/chat/types'
+import type { AppUIMessage } from '~/ai/chat/types'
+import type { WorkspaceContextDelta } from '~/migrations/versioned-types'
 import {
 	getWorkspaceContextDeltas,
 	selectContextTimeline,
@@ -21,7 +22,7 @@ type View = WorkspaceLeaf['view'] & {
 	containerEl?: HTMLElement
 }
 
-interface CurrentDateContext {
+type CurrentDateContext = {
 	date: string
 	weekday: string
 	timezone?: string

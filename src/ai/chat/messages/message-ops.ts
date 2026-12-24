@@ -1,5 +1,5 @@
-import type { ChatSession } from '~/ai/chat/domain'
-import type { ReversibleToolOp } from '~/ai/chat/types'
+import type { ChatSession } from '~/ai/chat/types'
+import type { ReversibleToolOp } from '~/migrations/versioned-types'
 import type { App } from 'obsidian'
 import type { ChatState } from '~/ai/chat/runtime/chat-state'
 import {
@@ -13,6 +13,7 @@ import {
 	isVaultFolder,
 	normalizeReversibleToolOpRecord,
 } from '~/ai/chat/messages/reversible-op-utils'
+import { normalizeVirtualPath } from '~/ai/tools/bash/virtual-path'
 import { decodeReversibleFileSnapshot } from '~/ai/chat/messages/reversible-content'
 import { copyUserContextItems } from '~/ai/chat/context/user-context'
 import {
@@ -38,7 +39,6 @@ import type {
 	SettingsUpdater,
 } from '~/ai/tools/tool-context'
 import { posix as pathPosix } from 'path-browserify'
-import { normalizeLegacyVirtualPath } from '~/ai/tools/bash/mount-points'
 import type { RegenerationTransaction } from '~/ai/chat/runtime/regeneration'
 
 export async function restoreVirtualReversibleOperations(
@@ -60,7 +60,7 @@ export async function restoreVirtualReversibleOperations(
 	})
 	const earliest = new Map<string, ReversibleToolOp>()
 	for (const operation of operations) {
-		const normalizedPath = normalizeLegacyVirtualPath(operation.vaultPath)
+		const normalizedPath = normalizeVirtualPath(operation.vaultPath)
 		if (!earliest.has(normalizedPath)) {
 			earliest.set(normalizedPath, operation)
 		}
@@ -105,12 +105,12 @@ export class MessageOps {
 	) {}
 
 	deleteMessage(messageId: string) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
 		const runtime = this.runtimeStates.get(session.id)
-		if (runtime.runState !== 'idle') {
+		if (isSessionExecutionPending(runtime)) {
 			return
 		}
 		const agent = this.messageFactory.getActiveAgent(session)
@@ -142,12 +142,12 @@ export class MessageOps {
 		messageId: string,
 		options?: { restoreFiles?: boolean },
 	): Promise<RecallMessageResult | void> {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return
 		}
 		const runtime = this.runtimeStates.get(session.id)
-		if (runtime.runState !== 'idle') {
+		if (isSessionExecutionPending(runtime)) {
 			return
 		}
 		const agent = this.messageFactory.getActiveAgent(session)
@@ -190,7 +190,7 @@ export class MessageOps {
 	}
 
 	recallMessageHasReversibleOps(messageId: string): boolean {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) {
 			return false
 		}
@@ -205,7 +205,7 @@ export class MessageOps {
 	}
 
 	async regenerateMessage(messageId: string) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session || !this.validateSelection(session)) {
 			return
 		}
@@ -374,13 +374,16 @@ export class MessageOps {
 		if (virtualOperations.length > 0) {
 			await this.restoreVirtualFilesForRecall(virtualOperations)
 		}
-		const legacyOperations = normalizedOperations.filter(
+		const relativeOperations = normalizedOperations.filter(
 			(operation) => !operation.vaultPath.startsWith('/'),
 		)
-		if (legacyOperations.length === 0) return
+		if (relativeOperations.length === 0) return
 
-		const earliestByPath = new Map<string, (typeof legacyOperations)[number]>()
-		for (const operation of legacyOperations) {
+		const earliestByPath = new Map<
+			string,
+			(typeof relativeOperations)[number]
+		>()
+		for (const operation of relativeOperations) {
 			if (!earliestByPath.has(operation.vaultPath)) {
 				earliestByPath.set(operation.vaultPath, operation)
 			}
@@ -501,11 +504,5 @@ export class MessageOps {
 		}
 		logger.info(`Recall restore write: ${path} (create)`)
 		await this.app.vault.createBinary(path, data)
-	}
-
-	private getLoadedActiveSession() {
-		return this.state.activeSessionId
-			? this.state.loadedSessions.get(this.state.activeSessionId)
-			: undefined
 	}
 }

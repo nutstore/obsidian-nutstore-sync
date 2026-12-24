@@ -1,59 +1,13 @@
 import { hash as hashObject } from 'ohash'
-
-interface UserContextItemBase {
-	hash: string
-}
-
-export interface VaultPathContextItem extends UserContextItemBase {
-	type: 'vault-path'
-	kind: 'file' | 'folder'
-	path: string
-}
-
-export interface SelectedTextContextItem extends UserContextItemBase {
-	type: 'selection'
-	filePath: string
-	range: {
-		from: { line: number; ch: number }
-		to: { line: number; ch: number }
-	}
-	selectedText: string
-}
-
-export interface ImageContextItem extends UserContextItemBase {
-	type: 'image'
-	blob: Blob
-	mimeType: string
-	name?: string
-	size: number
-}
-
-export interface FileContextItem extends UserContextItemBase {
-	type: 'file'
-	blob: Blob
-	mimeType: string
-	filename: string
-	size: number
-}
-
-export interface PendingContextItem {
-	type: 'pending-context'
-	/** Eventual target context type, e.g. 'image' | 'video' | 'audio' | 'file'. */
-	placeholderType: string
-	/** Correlation id used to resolve this placeholder into a real item. */
-	id: string
-	/** Optional display label for the chip while loading. */
-	placeholder?: string
-}
-
-export type UserContextItem =
-	| VaultPathContextItem
-	| SelectedTextContextItem
-	| ImageContextItem
-	| FileContextItem
-	| PendingContextItem
-
-export type NewSelectedTextContextItem = Omit<SelectedTextContextItem, 'hash'>
+import type {
+	FileContextItem,
+	ImageContextItem,
+	PendingContextItem,
+	SelectedTextContextItem,
+	UserContextItem,
+	VaultPathContextItem,
+} from '~/migrations/versioned-types'
+import type { NewSelectedTextContextItem } from '~/ai/chat/types'
 
 export function createVaultPathContextItem(
 	path: string,

@@ -5,20 +5,20 @@ import type {
 	ToolCallPart,
 	ToolSet,
 } from 'ai'
-import type { ChatSession } from '~/ai/chat/domain'
+import type {
+	ChatSession,
+	AppUIMessage,
+	ChatAgentState,
+	ChatMessageMeta,
+	AppToolMetadata,
+} from '~/ai/chat/types'
+import type { ReversibleToolOp } from '~/migrations/versioned-types'
 import { extractErrorMessage } from '~/ai/chat/error-utils'
 import type { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { normalizeReversibleToolOpRecord } from '~/ai/chat/messages/reversible-op-utils'
 import { isTerminalToolPart } from '~/ai/chat/messages/ui-message'
-import type { SessionRuntimeState } from '~/ai/chat/runtime/chat-state'
+import type { ActiveMasterTurn } from '~/ai/chat/runtime/master-turn-scheduler'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type {
-	AppUIMessage,
-	ChatAgentState,
-	ChatMessageMeta,
-	ReversibleToolOp,
-} from '~/ai/chat/types'
-import type { AppToolMetadata } from '~/ai/core/types'
 
 /**
  * Upper bound on how often streamed deltas rebuild the view. Discrete events
@@ -73,7 +73,7 @@ export type AgentProjectionEvent =
 interface AgentEventProjectorOptions {
 	session: ChatSession
 	agent: ChatAgentState
-	runtime?: SessionRuntimeState
+	turn?: Pick<ActiveMasterTurn, 'phase'>
 	store: SessionStore
 	messageFactory: MessageFactory
 	notify: () => void
@@ -93,7 +93,7 @@ export class AgentEventProjector {
 
 		switch (event.type) {
 			case 'step-start':
-				if (this.options.runtime) this.options.runtime.runState = 'thinking'
+				if (this.options.turn) this.options.turn.phase = 'thinking'
 				this.options.notify()
 				return
 			case 'text-delta':
@@ -181,8 +181,7 @@ export class AgentEventProjector {
 				this.options.agent.toolTimings[event.toolCall.toolCallId] ??= {
 					startedAt: Date.now(),
 				}
-				if (this.options.runtime)
-					this.options.runtime.runState = 'waiting_for_tools'
+				if (this.options.turn) this.options.turn.phase = 'waiting_for_tools'
 				this.touch()
 				this.options.notify()
 				return
@@ -268,8 +267,7 @@ export class AgentEventProjector {
 				}
 				this.assistantMessage = message
 				if (message.parts.some((part) => part.type === 'dynamic-tool')) {
-					if (this.options.runtime)
-						this.options.runtime.runState = 'waiting_for_tools'
+					if (this.options.turn) this.options.turn.phase = 'waiting_for_tools'
 				}
 				this.touch()
 				await this.options.store.persistSession(this.options.session)

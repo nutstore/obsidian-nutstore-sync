@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushUntil } from '@test/harness/async-scheduler'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 import { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import {
@@ -8,7 +8,6 @@ import {
 	createContextCompactionRevision,
 	type ContextCompactionRequest,
 } from '~/ai/chat/runtime/context-compaction-coordinator'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 
 const generateText = vi.hoisted(() => vi.fn())
 const NEUTRAL_TEXT = 'Hello 你好 🌿'

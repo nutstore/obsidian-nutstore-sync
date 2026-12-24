@@ -3,14 +3,8 @@ import { toUint8Array } from 'js-base64'
 import type {
 	ReversibleCompressedContent,
 	ReversibleFileSnapshot,
-} from '~/ai/chat/types'
-
-function toArrayBuffer(content: Uint8Array) {
-	return content.buffer.slice(
-		content.byteOffset,
-		content.byteOffset + content.byteLength,
-	) as ArrayBuffer
-}
+} from '~/migrations/versioned-types'
+import { toArrayBuffer } from '~/utils/uint8array-to-arraybuffer'
 
 /**
  * Level 1 raw deflate runs synchronously on the main thread during file edits:

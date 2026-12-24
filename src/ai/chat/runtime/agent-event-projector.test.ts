@@ -1,10 +1,9 @@
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 import { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import { describe, expect, it, vi } from 'vitest'
 import { AgentEventProjector } from '~/ai/chat/runtime/agent-event-projector'
-import type { SessionRuntimeState } from '~/ai/chat/runtime/chat-state'
-import { createMasterTurnScheduler } from '~/ai/chat/runtime/master-turn-scheduler'
+import type { ActiveMasterTurn } from '~/ai/chat/runtime/master-turn-scheduler'
 
 describe('AgentEventProjector', () => {
 	it('projects a running tool immediately and records its exact duration', async () => {
@@ -16,16 +15,12 @@ describe('AgentEventProjector', () => {
 			updatedAt: 1,
 			subagents: { master: agent },
 		}
-		const runtime = {
-			runState: 'thinking',
-			draft: { text: '', userContext: [] },
-			scheduler: createMasterTurnScheduler(),
-		} as SessionRuntimeState
+		const turn: Pick<ActiveMasterTurn, 'phase'> = { phase: 'thinking' }
 		const notify = vi.fn()
 		const projector = new AgentEventProjector({
 			session,
 			agent,
-			runtime,
+			turn,
 			store: { persistSession: vi.fn(async () => undefined) } as never,
 			messageFactory: new MessageFactory({ app: {} } as never, vi.fn()),
 			notify,
@@ -48,7 +43,7 @@ describe('AgentEventProjector', () => {
 			state: 'input-available',
 			toolCallId: 'call-1',
 		})
-		expect(runtime.runState).toBe('waiting_for_tools')
+		expect(turn.phase).toBe('waiting_for_tools')
 		expect(agent.toolTimings['call-1'].finishedAt).toBeUndefined()
 
 		await projector.project({
@@ -99,17 +94,13 @@ describe('AgentEventProjector', () => {
 			updatedAt: 1,
 			subagents: { master: agent },
 		}
-		const runtime = {
-			runState: 'thinking',
-			draft: { text: '', userContext: [] },
-			scheduler: createMasterTurnScheduler(),
-		} as SessionRuntimeState
+		const turn: Pick<ActiveMasterTurn, 'phase'> = { phase: 'thinking' }
 		const persistSession = vi.fn(async () => undefined)
 		const messageFactory = new MessageFactory({ app: {} } as never, vi.fn())
 		const projector = new AgentEventProjector({
 			session,
 			agent,
-			runtime,
+			turn,
 			store: { persistSession } as never,
 			messageFactory,
 			notify: vi.fn(),
@@ -165,7 +156,7 @@ describe('AgentEventProjector', () => {
 				expect.objectContaining({ type: 'data-todos' }),
 			]),
 		)
-		expect(runtime.runState).toBe('waiting_for_tools')
+		expect(turn.phase).toBe('waiting_for_tools')
 		expect(persistSession).toHaveBeenCalledTimes(2)
 	})
 

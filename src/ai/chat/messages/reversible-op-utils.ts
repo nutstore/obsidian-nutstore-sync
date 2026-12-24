@@ -1,5 +1,4 @@
-import type { ReversibleToolOp } from '~/ai/chat/types'
-import { LEGACY_VAULT_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
+import type { ReversibleToolOp } from '~/migrations/versioned-types'
 import { hasCompressedFileContent } from '~/ai/chat/messages/reversible-content'
 import { normalizeVaultPath } from '~/utils/normalize-vault-path'
 
@@ -76,15 +75,6 @@ export function normalizeReversibleVaultPath(path: string) {
 	const trimmed = path.trim()
 	if (!trimmed) {
 		return ''
-	}
-	if (
-		trimmed === LEGACY_VAULT_MOUNT_POINT ||
-		trimmed.startsWith(`${LEGACY_VAULT_MOUNT_POINT}/`)
-	) {
-		const normalized = normalizeVaultPath(
-			trimmed.slice(LEGACY_VAULT_MOUNT_POINT.length + 1),
-		)
-		return normalized === '.' ? '' : normalized
 	}
 	if (trimmed.startsWith('/')) {
 		return `/${normalizeVaultPath(trimmed).replace(/^\/+/, '')}`

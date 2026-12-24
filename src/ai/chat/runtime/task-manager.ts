@@ -11,7 +11,11 @@ import {
 	getAgentDepth,
 } from '~/ai/chat/agents/agent-tree'
 import { MASTER_AGENT_ID } from '~/ai/chat/agents/registry'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 import {
 	getMasterAgent,
 	getSessionSubagents,
@@ -19,37 +23,40 @@ import {
 } from '~/ai/chat/domain'
 import { extractErrorMessage } from '~/ai/chat/error-utils'
 import {
+	commitPendingInput,
+	consumePendingInputs,
+	hasPendingInputs,
+	removeIncompleteToolCalls,
+	stagePendingInput,
+} from '~/ai/chat/messages/ui-message'
+import { MAX_CONCURRENT_TASKS_PER_SESSION } from '~/ai/chat/prompts'
+import { runAgentLoop, type AgentLoopError } from '~/ai/chat/runtime/agent-loop'
+import { AgentRunner } from '~/ai/chat/runtime/agent-runner'
+import type { ChatState } from '~/ai/chat/runtime/chat-state'
+import {
 	ContextCompactionCoordinator,
 	createContextCompactionRevision,
 	type ContextCompactionRequest,
 } from '~/ai/chat/runtime/context-compaction-coordinator'
-import { AgentRunner } from '~/ai/chat/runtime/agent-runner'
-import { runAgentLoop, type AgentLoopError } from '~/ai/chat/runtime/agent-loop'
-import { MAX_CONCURRENT_TASKS_PER_SESSION } from '~/ai/chat/prompts'
-import type { ChatState } from '~/ai/chat/runtime/chat-state'
+import type { TaskOrigin } from '~/ai/chat/runtime/master-turn-scheduler'
 import type { Selection } from '~/ai/chat/runtime/selection'
 import type { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
-import type { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
 import { BASH_TMP_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
 import { writeBashTmpText } from '~/ai/tools/bash/tmp-fs'
-import {
-	removeIncompleteToolCalls,
-	stagePendingInput,
-	commitPendingInput,
-	hasPendingInputs,
-	consumePendingInputs,
-} from '~/ai/chat/messages/ui-message'
-import type { TaskOrigin } from '~/ai/chat/runtime/master-turn-scheduler'
-import i18n from '~/i18n'
-import createId, { createUniqueWordId } from '~/utils/create-id'
 import type { DispatchTaskParams, DispatchTaskResult } from '~/ai/tools/task'
+import i18n from '~/i18n'
 import { createAbortError } from '~/utils/abort'
+import createId, { createUniqueWordId } from '~/utils/create-id'
+import { MessageFactory } from '../messages/message-factory'
+
+const UNIDENTIFIED_EXECUTION_ID = 'unidentified'
 
 export class TaskManager implements AgentCommunication {
-	private executing = new Map<string, Promise<void>>()
-	private executionControllers = new Map<string, AbortController>()
+	private readonly executing = new Map<
+		string,
+		{ work: Promise<void>; controller: AbortController }
+	>()
 	private settlements = new Map<string, Promise<void>>()
 	private uncommittedExecutions = new WeakSet<ChatAgentState>()
 	private hasUserInput: (sessionId: string) => boolean = () => false
@@ -123,7 +130,7 @@ export class TaskManager implements AgentCommunication {
 		if (!this.isCurrentSession(session) || address.origin.signal.aborted)
 			return { messageId: input.id }
 		const settlement = this.settlements.get(
-			`${this.originKey(session.id, target.id)}:${target.executionId ?? 'legacy'}`,
+			`${this.originKey(session.id, target.id)}:${target.executionId ?? UNIDENTIFIED_EXECUTION_ID}`,
 		)
 		if (
 			followup &&
@@ -132,7 +139,7 @@ export class TaskManager implements AgentCommunication {
 			// No new loop may overlap the old loop's asynchronous settlement.
 			if (settlement) await settlement
 			const previous = this.executing.get(this.originKey(session.id, target.id))
-			if (previous) await previous
+			if (previous) await previous.work
 			if (!this.isCurrentSession(session) || address.origin.signal.aborted)
 				return { messageId: input.id }
 			if (target.status === 'idle') {
@@ -183,10 +190,10 @@ export class TaskManager implements AgentCommunication {
 		this.taskOrigins.set(this.originKey(session.id, agent.id), origin)
 	}
 
-	/** Legacy artifacts remain immutable, with a deterministic identity for deduplication. */
+	/** Pre-existing artifacts remain immutable, with a deterministic identity for deduplication. */
 	private ensureExecutionHistory(session: ChatSession, agent: ChatAgentState) {
 		if (agent.executions?.length || !agent.resultPath) return false
-		const id = `legacy-${agent.id}`
+		const id = `preexisting-${agent.id}`
 		agent.executions = [
 			{
 				id,
@@ -355,7 +362,7 @@ export class TaskManager implements AgentCommunication {
 		private store: SessionStore,
 		private notify: () => void,
 		private toolExecutor: ToolExecutor,
-		private messageFactory: import('~/ai/chat/messages/message-factory').MessageFactory,
+		private messageFactory: MessageFactory,
 		private agentRunner: AgentRunner,
 		compactionCoordinator?: ContextCompactionCoordinator,
 	) {
@@ -383,12 +390,11 @@ export class TaskManager implements AgentCommunication {
 	): Promise<void> {
 		const key = this.originKey(session.id, agent.id)
 		const existing = this.executing.get(key)
-		if (existing) return existing
+		if (existing) return existing.work
 		const controller = new AbortController()
 		const abort = () => controller.abort(origin.signal.reason)
 		if (origin.signal.aborted) abort()
 		else origin.signal.addEventListener('abort', abort, { once: true })
-		this.executionControllers.set(key, controller)
 		const work = this.executeAgent(session, agent, {
 			...origin,
 			signal: controller.signal,
@@ -421,12 +427,10 @@ export class TaskManager implements AgentCommunication {
 			})
 			.finally(() => {
 				origin.signal.removeEventListener('abort', abort)
-				if (this.executionControllers.get(key) === controller)
-					this.executionControllers.delete(key)
-				if (this.executing.get(key) === work) this.executing.delete(key)
+				if (this.executing.get(key)?.work === work) this.executing.delete(key)
 				this.startQueuedAgentsForSession(session)
 			})
-		this.executing.set(key, work)
+		this.executing.set(key, { work, controller })
 		return work
 	}
 
@@ -745,7 +749,7 @@ export class TaskManager implements AgentCommunication {
 	}
 
 	/**
-	 * Reload retains input, but never implicitly executes historical work.
+	 * Reload retains input, but never implicitly executes completed work.
 	 * Returns whether the session changed and therefore needs persisting.
 	 */
 	restoreMasterTaskContinuations(session: ChatSession) {
@@ -788,7 +792,7 @@ export class TaskManager implements AgentCommunication {
 		recipient?: string,
 	): AppUIMessage {
 		return {
-			id: `result:${taskId}:${runId ?? 'legacy'}`,
+			id: `result:${taskId}:${runId ?? UNIDENTIFIED_EXECUTION_ID}`,
 			role: 'user',
 			metadata: { createdAt: Date.now() },
 			parts: [
@@ -922,7 +926,7 @@ export class TaskManager implements AgentCommunication {
 		status: 'completed' | 'failed' | 'cancelled',
 		origin: TaskOrigin,
 	): Promise<void> {
-		const key = `${this.originKey(session.id, agent.id)}:${agent.executionId ?? 'legacy'}`
+		const key = `${this.originKey(session.id, agent.id)}:${agent.executionId ?? UNIDENTIFIED_EXECUTION_ID}`
 		const existing = this.settlements.get(key)
 		if (existing) return existing
 		const work = this.persistSettlement(
@@ -1030,9 +1034,9 @@ export class TaskManager implements AgentCommunication {
 					originTurnId
 			)
 				continue
-			this.executionControllers
+			this.executing
 				.get(this.originKey(session.id, agent.id))
-				?.abort(createAbortError('Task cancelled'))
+				?.controller.abort(createAbortError('Task cancelled'))
 			agent.status = 'cancelled'
 			agent.finishedAt = Date.now()
 			const execution = agent.executions?.find(
@@ -1051,7 +1055,7 @@ export class TaskManager implements AgentCommunication {
 	}
 
 	cleanupSessionAgentTracking(session: ChatSession) {
-		for (const [key, controller] of this.executionControllers) {
+		for (const [key, { controller }] of this.executing) {
 			if (key.startsWith(`${session.id}:`))
 				controller.abort(createAbortError('Session execution ended'))
 		}

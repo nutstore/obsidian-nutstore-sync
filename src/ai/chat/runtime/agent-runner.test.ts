@@ -3,7 +3,7 @@ import { flushUntil } from '@test/harness/async-scheduler'
 import { tool, type ToolSet } from 'ai'
 import { MockLanguageModelV4 } from 'ai/test'
 import * as z from 'zod'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 import { MessageFactory } from '~/ai/chat/messages/message-factory'
 import {
 	createEmptyMasterAgent,
@@ -138,7 +138,6 @@ function harness(
 				model: { id: 'model' } as never,
 				depth: 0,
 				runtime: {
-					runState: 'thinking',
 					draft: { text: '', userContext: [] },
 					scheduler: createMasterTurnScheduler(),
 					viewImageAttachments,
