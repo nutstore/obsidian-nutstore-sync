@@ -8,9 +8,10 @@ import type {
 	RmOptions,
 } from 'just-bash/browser'
 import { posix as pathPosix } from 'path-browserify'
-import type { NutstoreSettings } from '~/settings'
+import type { NutstoreSettings } from '~/settings/types'
+import { toArrayBuffer } from '~/utils/uint8array-to-arraybuffer'
 import type { PermissionGuard } from './permission-guard'
-import { encodeContent, toArrayBuffer } from './bash/fs'
+import { encodeContent } from './bash/fs'
 import { SETTINGS_MOUNT_POINT } from './bash/mount-points'
 import { normalizeVirtualPath, toRelativePath } from './bash/virtual-path'
 import {

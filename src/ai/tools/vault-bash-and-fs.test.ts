@@ -6,13 +6,20 @@ import {
 	APP_MANIFEST_FILE,
 	appDirectoryPath,
 } from '~/ai/apps/paths'
+import { restoreVirtualReversibleOperations } from '~/ai/chat/messages/message-ops'
 import { ObsidianVaultFs, ReversibleOpRecorder } from '~/ai/tools/bash/fs'
 import { createVaultBash, execVaultBash } from '~/ai/tools/bash/runtime'
 import { resolveResourceDataUrl } from '~/ai/tools/resource-data-url'
 import {
+	applyNormalizedSettingsPatch,
+	type NormalizedSettingsPatch,
+} from '~/ai/tools/settings-whitelist'
+import {
 	createVaultFileSystem,
 	VaultFileSystemManager,
 } from '~/ai/tools/vault-filesystem'
+import { DEFAULT_SETTINGS } from '~/settings'
+import type { NutstoreSettings } from '~/settings/types'
 import { removeLocalPath } from '~/utils/local-vault-io'
 
 const BASE_ROOT = '.agents/nutstore-sync/tests'
@@ -112,7 +119,7 @@ describe('Vault Bash, filesystem snapshot, resource data URL, and deletion prefe
 		const originalTrash = app.fileManager.trashFile.bind(app.fileManager)
 		app.fileManager.trashFile = vi.fn(async (file) => {
 			trashed.push(file.path)
-			await originalTrash(file)
+			return await originalTrash(file)
 		})
 
 		for (const [index, path] of paths.entries()) {
@@ -167,5 +174,68 @@ describe('Vault Bash, filesystem snapshot, resource data URL, and deletion prefe
 			/ENOTSUP: App lifecycle is unavailable/,
 		)
 		expect(await app.vault.adapter.exists(manifestPath)).toBe(true)
+	})
+
+	it('undoes settings written through a case-variant mount without touching the Vault', async () => {
+		const mem = new MemoryVault({
+			name: '挂载撤销仓库 🌱',
+			configDir: '.配置 ⚙️',
+		})
+		const app = mem.app as unknown as App
+		const initialRule = '初始规则 🌱'
+		const updatedRule = '更新规则 🚀'
+		const settings: NutstoreSettings = {
+			...DEFAULT_SETTINGS,
+			filterRules: {
+				rules: [
+					{
+						expr: initialRule,
+						options: { caseSensitive: false },
+						type: 'exclude',
+					},
+				],
+			},
+			realtimeSync: false,
+		}
+		const settingsIo = {
+			getSettingsSnapshot: () => settings,
+			updateSettings: async (patch: NormalizedSettingsPatch) => {
+				applyNormalizedSettingsPatch(settings, patch)
+			},
+		}
+		const recorder = new ReversibleOpRecorder()
+		const fs = await createVaultFileSystem(app, {
+			recorder,
+			includePathIndex: false,
+			...settingsIo,
+		})
+		const settingsPath = '/.CONFIG/Nutstore-Sync/settings.json'
+		const update = JSON.stringify({
+			filterRules: {
+				rules: [{ expr: updatedRule, type: 'exclude' }],
+			},
+			realtimeSync: true,
+		})
+
+		await fs.writeFile(settingsPath, update)
+
+		expect(settings.realtimeSync).toBe(true)
+		expect(settings.filterRules.rules[0]?.expr).toBe(updatedRule)
+
+		const operations = await recorder.getNetOperations()
+		const settingsOperation = operations.find(
+			(operation) =>
+				operation.vaultPath.toLowerCase() === settingsPath.toLowerCase(),
+		)
+		expect(settingsOperation?.vaultPath).toBe(settingsPath)
+		expect(
+			operations.every((operation) => operation.vaultPath.startsWith('/')),
+		).toBe(true)
+
+		await restoreVirtualReversibleOperations(app, operations, { settingsIo })
+
+		expect(settings.realtimeSync).toBe(false)
+		expect(settings.filterRules.rules[0]?.expr).toBe(initialRule)
+		expect(app.vault.getAbstractFileByPath(settingsPath.slice(1))).toBeNull()
 	})
 })

@@ -7,10 +7,15 @@ import type {
 	MkdirOptions,
 	RmOptions,
 } from 'just-bash/browser'
-import type { ReversibleFileSnapshot } from '~/ai/chat/types'
+import type { ReversibleFileSnapshot } from '~/migrations/versioned-types'
 import { encodeCompressedFileContent } from '~/ai/chat/messages/reversible-content'
+import { AsyncMutex } from '~/utils/async-lock'
 import { encodeContent, isNotFoundError, type ReversibleOpRecorder } from './fs'
-import { normalizeVirtualPath } from './virtual-path'
+import {
+	matchVirtualMountPrefix,
+	normalizeVirtualPath,
+	splitNormalizedVirtualPath,
+} from './virtual-path'
 
 type Snapshot = ReversibleFileSnapshot | { kind: 'dir' }
 type ReadOptions = Parameters<IFileSystem['readFile']>[1]
@@ -30,7 +35,8 @@ function joinPath(parent: string, child: string) {
 }
 
 export class ReversibleFs implements IFileSystem {
-	private depth = 0
+	private readonly mutationMutex = new AsyncMutex()
+	private readonly absoluteMountSegments: readonly (readonly string[])[]
 
 	constructor(
 		private readonly inner: IFileSystem &
@@ -39,7 +45,13 @@ export class ReversibleFs implements IFileSystem {
 			},
 		private readonly recorder: ReversibleOpRecorder,
 		private readonly options: ReversibleFsOptions = {},
-	) {}
+	) {
+		this.absoluteMountSegments = (options.absoluteMountPoints ?? [])
+			.map((mountPoint) =>
+				splitNormalizedVirtualPath(normalizeVirtualPath(mountPoint)),
+			)
+			.filter((segments) => segments.length > 0)
+	}
 
 	transformsWritesAt(path: string): boolean {
 		return this.inner.transformsWritesAt?.(path) === true
@@ -48,11 +60,13 @@ export class ReversibleFs implements IFileSystem {
 	private toRecordedPath(path: string) {
 		const normalized = normalizeVirtualPath(path)
 		if (!this.options.absoluteMountPoints) return normalized
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		if (
 			normalized === '/' ||
-			this.options.absoluteMountPoints?.some(
-				(mountPoint) =>
-					normalized === mountPoint || normalized.startsWith(`${mountPoint}/`),
+			this.absoluteMountSegments.some(
+				(mountSegments) =>
+					matchVirtualMountPrefix(normalizedSegments, mountSegments) !==
+					undefined,
 			)
 		) {
 			return normalized
@@ -135,10 +149,13 @@ export class ReversibleFs implements IFileSystem {
 		return result
 	}
 
-	private async mutate<T>(paths: string[], action: () => Promise<T>) {
-		if (this.depth > 0) return action()
-		this.depth++
-		try {
+	private mutate<T>(
+		resolvePaths: string[] | (() => Promise<string[]>),
+		action: () => Promise<T>,
+	) {
+		return this.mutationMutex.runExclusive(async () => {
+			const paths =
+				typeof resolvePaths === 'function' ? await resolvePaths() : resolvePaths
 			const before = new Map<string, Snapshot | undefined>()
 			this.recorder.beginCapture()
 			try {
@@ -165,9 +182,7 @@ export class ReversibleFs implements IFileSystem {
 			this.recordTransitions(before, after)
 			if (failed) throw failure
 			return result as T
-		} finally {
-			this.depth--
-		}
+		})
 	}
 
 	private async writePaths(path: string) {
@@ -193,15 +208,14 @@ export class ReversibleFs implements IFileSystem {
 		content: FileContent,
 		options?: WriteOptions | BufferEncoding,
 	) {
-		if (this.depth > 0) return this.inner.writeFile(path, content, options)
 		const normalized = normalizeVirtualPath(path)
 		if (this.inner.transformsWritesAt?.(normalized)) {
-			return this.mutate(await this.writePaths(normalized), () =>
-				this.inner.writeFile(path, content, options),
+			return this.mutate(
+				() => this.writePaths(normalized),
+				() => this.inner.writeFile(path, content, options),
 			)
 		}
-		this.depth++
-		try {
+		return this.mutationMutex.runExclusive(async () => {
 			let existing: Awaited<ReturnType<IFileSystem['stat']>> | undefined
 			let trackedPaths: string[]
 			const before = new Map<string, Snapshot | undefined>()
@@ -256,9 +270,7 @@ export class ReversibleFs implements IFileSystem {
 			}
 			this.recordTransitions(before, after)
 			if (failed) throw failure
-		} finally {
-			this.depth--
-		}
+		})
 	}
 
 	async appendFile(
@@ -266,8 +278,9 @@ export class ReversibleFs implements IFileSystem {
 		content: FileContent,
 		options?: WriteOptions | BufferEncoding,
 	) {
-		return this.mutate(await this.writePaths(path), () =>
-			this.inner.appendFile(path, content, options),
+		return this.mutate(
+			() => this.writePaths(path),
+			() => this.inner.appendFile(path, content, options),
 		)
 	}
 
@@ -282,8 +295,9 @@ export class ReversibleFs implements IFileSystem {
 	}
 
 	async mkdir(path: string, options?: MkdirOptions) {
-		return this.mutate(await this.writePaths(path), () =>
-			this.inner.mkdir(path, options),
+		return this.mutate(
+			() => this.writePaths(path),
+			() => this.inner.mkdir(path, options),
 		)
 	}
 
@@ -299,14 +313,16 @@ export class ReversibleFs implements IFileSystem {
 	}
 
 	async cp(src: string, dest: string, options?: CpOptions) {
-		return this.mutate(await this.writePaths(dest), () =>
-			this.inner.cp(src, dest, options),
+		return this.mutate(
+			() => this.writePaths(dest),
+			() => this.inner.cp(src, dest, options),
 		)
 	}
 
 	async mv(src: string, dest: string) {
-		return this.mutate([src, ...(await this.writePaths(dest))], () =>
-			this.inner.mv(src, dest),
+		return this.mutate(
+			async () => [src, ...(await this.writePaths(dest))],
+			() => this.inner.mv(src, dest),
 		)
 	}
 

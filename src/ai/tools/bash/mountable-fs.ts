@@ -13,7 +13,9 @@ import { posix as pathPosix } from 'path-browserify'
 import { isNotFoundError } from './fs'
 import {
 	assertCanonicalVirtualPathCharacters,
+	matchVirtualMountPrefix,
 	normalizeVirtualPath,
+	splitNormalizedVirtualPath,
 } from './virtual-path'
 
 type ReadFileOptions = Parameters<IFileSystem['readFile']>[1]
@@ -37,6 +39,7 @@ interface RoutedPath {
 	filesystem: IFileSystem
 	relativePath: string
 	mountPoint?: string
+	isMountRoot: boolean
 }
 
 interface WriteTransformAwareFs extends IFileSystem {
@@ -54,6 +57,21 @@ function virtualDirStat(): FsStat {
 		size: 0,
 		mtime: new Date(0),
 	}
+}
+
+function hasStrictChildPrefix(
+	ancestorSegments: readonly string[],
+	candidateSegments: readonly string[],
+): boolean {
+	if (candidateSegments.length <= ancestorSegments.length) return false
+	for (let i = 0; i < ancestorSegments.length; i++) {
+		if (
+			candidateSegments[i].toLowerCase() !== ancestorSegments[i].toLowerCase()
+		) {
+			return false
+		}
+	}
+	return true
 }
 
 function joinVirtualPath(parent: string, child: string): string {
@@ -100,14 +118,22 @@ export class MountableFs implements IFileSystem {
 		if (normalized === '/') {
 			throw new Error("Cannot mount at root '/'")
 		}
-		for (const existing of this.mounts.keys()) {
-			if (existing === normalized) continue
-			if (normalized.startsWith(`${existing}/`)) {
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
+		for (const existing of Array.from(this.mounts.keys())) {
+			const existingSegments = splitNormalizedVirtualPath(existing)
+			if (
+				normalizedSegments.length === existingSegments.length &&
+				matchVirtualMountPrefix(normalizedSegments, existingSegments) === '/'
+			) {
+				this.mounts.delete(existing)
+				continue
+			}
+			if (hasStrictChildPrefix(existingSegments, normalizedSegments)) {
 				throw new Error(
 					`Cannot mount at '${normalized}': inside existing mount '${existing}'`,
 				)
 			}
-			if (existing.startsWith(`${normalized}/`)) {
+			if (hasStrictChildPrefix(normalizedSegments, existingSegments)) {
 				throw new Error(
 					`Cannot mount at '${normalized}': would contain existing mount '${existing}'`,
 				)
@@ -127,21 +153,19 @@ export class MountableFs implements IFileSystem {
 
 	private route(inputPath: string): RoutedPath {
 		const normalized = normalizeVirtualPath(inputPath)
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const [mountPoint, filesystem] of this.mounts) {
-			if (normalized === mountPoint) {
+			const relativePath = matchVirtualMountPrefix(
+				normalizedSegments,
+				splitNormalizedVirtualPath(mountPoint),
+			)
+			if (relativePath !== undefined) {
 				return {
 					normalized,
 					filesystem,
-					relativePath: '/',
+					relativePath,
 					mountPoint,
-				}
-			}
-			if (normalized.startsWith(`${mountPoint}/`)) {
-				return {
-					normalized,
-					filesystem,
-					relativePath: normalized.slice(mountPoint.length),
-					mountPoint,
+					isMountRoot: relativePath === '/',
 				}
 			}
 		}
@@ -149,28 +173,35 @@ export class MountableFs implements IFileSystem {
 			normalized,
 			filesystem: this.baseFs,
 			relativePath: normalized,
+			isMountRoot: false,
 		}
 	}
 
 	private hasChildMount(normalized: string): boolean {
 		if (this.mounts.size === 0) return false
 		if (normalized === '/') return true
-		const prefix = `${normalized}/`
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const mountPoint of this.mounts.keys()) {
-			if (mountPoint.startsWith(prefix)) return true
+			if (
+				hasStrictChildPrefix(
+					normalizedSegments,
+					splitNormalizedVirtualPath(mountPoint),
+				)
+			) {
+				return true
+			}
 		}
 		return false
 	}
 
 	private getChildMountNames(normalized: string): string[] {
 		if (this.mounts.size === 0) return []
-		const prefix = normalized === '/' ? '/' : `${normalized}/`
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		const children: string[] = []
 		for (const mountPoint of this.mounts.keys()) {
-			if (!mountPoint.startsWith(prefix)) continue
-			const rest = mountPoint.slice(prefix.length)
-			const slashIndex = rest.indexOf('/')
-			const name = slashIndex === -1 ? rest : rest.slice(0, slashIndex)
+			const mountSegments = splitNormalizedVirtualPath(mountPoint)
+			if (!hasStrictChildPrefix(normalizedSegments, mountSegments)) continue
+			const name = mountSegments[normalizedSegments.length]
 			if (name && !children.includes(name)) {
 				children.push(name)
 			}
@@ -186,9 +217,14 @@ export class MountableFs implements IFileSystem {
 				`EBUSY: directory contains a filesystem mount, '${rawPath}'`,
 			)
 		}
-		const prefix = `${normalized}/`
+		const normalizedSegments = splitNormalizedVirtualPath(normalized)
 		for (const mountPoint of this.mounts.keys()) {
-			if (mountPoint === normalized || mountPoint.startsWith(prefix)) {
+			if (
+				matchVirtualMountPrefix(
+					splitNormalizedVirtualPath(mountPoint),
+					normalizedSegments,
+				) !== undefined
+			) {
 				throw new Error(
 					`EBUSY: directory contains a filesystem mount, '${rawPath}'`,
 				)
@@ -228,18 +264,18 @@ export class MountableFs implements IFileSystem {
 	}
 
 	async exists(path: string): Promise<boolean> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
-		if (mountPoint === normalized || this.hasChildMount(normalized)) {
+		if (isMountRoot || this.hasChildMount(normalized)) {
 			return true
 		}
 		return filesystem.exists(relativePath)
 	}
 
 	async stat(path: string): Promise<FsStat> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
-		if (mountPoint === normalized) {
+		if (isMountRoot) {
 			try {
 				return await filesystem.stat('/')
 			} catch {
@@ -257,9 +293,9 @@ export class MountableFs implements IFileSystem {
 	}
 
 	async lstat(path: string): Promise<FsStat> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
-		if (mountPoint === normalized) {
+		if (isMountRoot) {
 			try {
 				return await filesystem.lstat('/')
 			} catch {
@@ -277,9 +313,9 @@ export class MountableFs implements IFileSystem {
 	}
 
 	async mkdir(path: string, options?: MkdirOptions): Promise<void> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
-		if (mountPoint === normalized) {
+		if (isMountRoot) {
 			if (options?.recursive) return
 			throw new Error(`EEXIST: directory already exists, mkdir '${path}'`)
 		}
@@ -293,10 +329,10 @@ export class MountableFs implements IFileSystem {
 		path: string,
 		options: CreateExclusiveOptions,
 	): Promise<void> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
 		const op = options.directory ? 'mkdir' : 'open'
-		if (mountPoint === normalized) {
+		if (isMountRoot) {
 			throw new Error(`EEXIST: file already exists, ${op} '${path}'`)
 		}
 		if (!filesystem.createExclusive) {
@@ -317,7 +353,7 @@ export class MountableFs implements IFileSystem {
 	}
 
 	async readdir(path: string): Promise<string[]> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
 		const names = new Set<string>()
 		let readError: Error | undefined
@@ -332,14 +368,14 @@ export class MountableFs implements IFileSystem {
 		for (const childName of this.getChildMountNames(normalized)) {
 			names.add(childName)
 		}
-		if (names.size === 0 && readError && mountPoint !== normalized) {
+		if (names.size === 0 && readError && !isMountRoot) {
 			throw readError
 		}
 		return Array.from(names).sort(compareEntryNames)
 	}
 
 	async readdirWithFileTypes(path: string): Promise<DirentEntry[]> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { normalized, filesystem, relativePath, isMountRoot } =
 			this.route(path)
 		const entries = new Map<string, DirentEntry>()
 		let readError: Error | undefined
@@ -364,7 +400,7 @@ export class MountableFs implements IFileSystem {
 				isSymbolicLink: false,
 			})
 		}
-		if (entries.size === 0 && readError && mountPoint !== normalized) {
+		if (entries.size === 0 && readError && !isMountRoot) {
 			throw readError
 		}
 		return Array.from(entries.values()).sort((left, right) =>
@@ -405,7 +441,11 @@ export class MountableFs implements IFileSystem {
 		) {
 			throw new Error(`EINVAL: cannot copy '${src}' into itself, '${dest}'`)
 		}
-		if (source.filesystem === target.filesystem) {
+		if (
+			source.filesystem === target.filesystem &&
+			!this.hasChildMount(source.normalized) &&
+			!this.hasChildMount(target.normalized)
+		) {
 			return source.filesystem.cp(
 				source.relativePath,
 				target.relativePath,
@@ -520,10 +560,10 @@ export class MountableFs implements IFileSystem {
 	}
 
 	async realpath(path: string): Promise<string> {
-		const { normalized, filesystem, relativePath, mountPoint } =
+		const { filesystem, relativePath, mountPoint, isMountRoot } =
 			this.route(path)
-		if (mountPoint === normalized) {
-			return normalized
+		if (isMountRoot && mountPoint) {
+			return mountPoint
 		}
 		const resolved = await filesystem.realpath(relativePath)
 		if (mountPoint) {

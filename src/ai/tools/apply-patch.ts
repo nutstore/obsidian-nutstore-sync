@@ -49,12 +49,13 @@ type PatchOperation =
 
 type PlannedOperation =
 	| { kind: 'add'; path: string; content: string }
-	| { kind: 'delete'; path: string; before: string }
+	| { kind: 'delete'; path: string; before: string; rawBefore: Uint8Array }
 	| {
 			kind: 'update'
 			path: string
 			moveTo?: string
 			before: string
+			rawBefore: Uint8Array
 			after: string
 	  }
 
@@ -463,17 +464,31 @@ export const applyPatchTool = tool({
 		const operations = parsePatch(patch)
 
 		const virtualPaths = new Map<string, string>()
+		const claimedVirtualPaths: string[] = []
 		for (const operation of operations) {
-			virtualPaths.set(operation.path, resolveVirtualPath(operation.path))
+			const virtualPath = resolveVirtualPath(operation.path)
+			virtualPaths.set(operation.path, virtualPath)
+			claimedVirtualPaths.push(virtualPath)
 			if (operation.kind === 'update' && operation.moveTo) {
-				virtualPaths.set(operation.moveTo, resolveVirtualPath(operation.moveTo))
+				const moveTarget = resolveVirtualPath(operation.moveTo)
+				virtualPaths.set(operation.moveTo, moveTarget)
+				if (moveTarget !== virtualPath) {
+					claimedVirtualPaths.push(moveTarget)
+				}
 			}
 		}
-		assertUniqueVirtualPaths([...virtualPaths.values()])
+		assertUniqueVirtualPaths(claimedVirtualPaths)
 
 		const recorder = new ReversibleOpRecorder()
+		let rollingBack = false
+		const effectivePermissionGuard = permissionGuard
+			? withPermissionPurpose(async (request) => {
+					if (rollingBack) return
+					return permissionGuard(request)
+				}, purpose)
+			: undefined
 		const mountable = await createVaultFileSystem(app, {
-			permissionGuard: withPermissionPurpose(permissionGuard, purpose),
+			permissionGuard: effectivePermissionGuard,
 			recorder,
 			onRead: (vaultPath) => readTracker?.markRead(vaultPath),
 			getSettingsSnapshot,
@@ -516,7 +531,7 @@ export const applyPatchTool = tool({
 			}
 			const before = utf8Decoder.decode(rawBefore)
 			if (operation.kind === 'delete') {
-				planned.push({ kind: 'delete', path, before })
+				planned.push({ kind: 'delete', path, before, rawBefore })
 				continue
 			}
 			const moveTo = operation.moveTo
@@ -532,27 +547,76 @@ export const applyPatchTool = tool({
 				path,
 				moveTo,
 				before,
+				rawBefore,
 				after: applyHunks(before, operation.hunks, operation.path),
 			})
 		}
 
-		for (const operation of planned) {
-			if (operation.kind === 'add') {
-				await mountable.writeFile(operation.path, operation.content)
-			} else if (operation.kind === 'delete') {
-				await mountable.rm(operation.path)
-			} else {
-				if (operation.after !== operation.before) {
-					await mountable.writeFile(operation.path, operation.after)
-				}
-				if (operation.moveTo && operation.moveTo !== operation.path) {
-					await mountable.mv(operation.path, operation.moveTo)
+		const rollbackSteps: Array<() => Promise<void>> = []
+		const toError = (err: unknown): Error => {
+			if (err instanceof Error) return err
+			if (typeof err === 'string') return new Error(err)
+			try {
+				return new Error(JSON.stringify(err) ?? typeof err, { cause: err })
+			} catch {
+				return new Error(typeof err, { cause: err })
+			}
+		}
+		let applyError: Error | undefined
+		let rollbackError: Error | undefined
+		try {
+			for (const operation of planned) {
+				if (operation.kind === 'add') {
+					await mountable.writeFile(operation.path, operation.content)
+					rollbackSteps.push(() =>
+						mountable.rm(operation.path, { force: true }),
+					)
+				} else if (operation.kind === 'delete') {
+					await mountable.rm(operation.path)
+					rollbackSteps.push(() =>
+						mountable.writeFile(operation.path, operation.rawBefore),
+					)
+				} else {
+					if (operation.after !== operation.before) {
+						await mountable.writeFile(operation.path, operation.after)
+						rollbackSteps.push(() =>
+							mountable.writeFile(operation.path, operation.rawBefore),
+						)
+					}
+					if (operation.moveTo && operation.moveTo !== operation.path) {
+						const dest = operation.moveTo
+						await mountable.mv(operation.path, dest)
+						rollbackSteps.push(() => mountable.mv(dest, operation.path))
+					}
 				}
 			}
+		} catch (error) {
+			applyError = toError(error)
+			rollingBack = true
+			for (let index = rollbackSteps.length - 1; index >= 0; index -= 1) {
+				try {
+					await rollbackSteps[index]()
+				} catch (err) {
+					rollbackError ??= toError(err)
+				}
+			}
+		} finally {
+			rollingBack = false
 		}
 
 		const reversibleOps = await recorder.getNetOperations()
-		recordMetadata?.(toolCallId, { reversibleOps })
+		if (reversibleOps.length > 0 || !applyError) {
+			recordMetadata?.(toolCallId, { reversibleOps })
+		}
+		if (applyError) {
+			if (rollbackError) {
+				throw new Error(
+					`${applyError.message} (rollback failed: ${rollbackError.message})`,
+					{ cause: applyError },
+				)
+			}
+			throw applyError
+		}
 		const files = [
 			...new Set(
 				planned.flatMap((operation) =>

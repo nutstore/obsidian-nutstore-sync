@@ -13,11 +13,15 @@ import {
 	parseSettingsWhitelistJson,
 	serializeSettingsWhitelist,
 } from '~/ai/tools/settings-whitelist'
-import { DEFAULT_SETTINGS, type NutstoreSettings } from '~/settings'
+import { DEFAULT_SETTINGS } from '~/settings'
+import type { NutstoreSettings } from '~/settings/types'
 import { MemoryVault } from '../harness/memory-vault'
 import { simParams } from '../harness/sim-config'
 
-function makeSettingsWithSecrets(): NutstoreSettings {
+function makeSettingsWithSecrets(): NutstoreSettings & {
+	account: string
+	credential: string
+} {
 	return {
 		...DEFAULT_SETTINGS,
 		account: 'secret-account@example.test',

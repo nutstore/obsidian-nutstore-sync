@@ -1,5 +1,8 @@
 import * as fc from 'fast-check'
-import { describe, expect, it } from 'vitest'
+import type { App } from 'obsidian'
+import { describe, expect, it, vi } from 'vitest'
+import { decodeReversibleFileSnapshot } from '~/ai/chat/messages/reversible-content'
+import type { ReversibleToolOp } from '~/migrations/versioned-types'
 import { applyHunks, applyPatchTool, parsePatch } from '~/ai/tools/apply-patch'
 import { createFragmentReadTracker } from '~/ai/tools/file-operation'
 import { MemoryVault } from '../harness/memory-vault'
@@ -10,6 +13,8 @@ function createTestReadTracker(readPaths: string[] = []) {
 		readVaultPaths: [...readPaths],
 	})
 }
+
+const createReadTracker = createTestReadTracker
 
 const LINE_POOL = [
 	'alpha',
@@ -238,5 +243,317 @@ describe('apply-patch property-based & adversarial fuzzing', () => {
 		expect(vault.readTextDirect('created-early.md')).toBeUndefined()
 		expect(vault.readTextDirect('a.md')).toBe('line-a\n')
 		expect(vault.readTextDirect('b.md')).toBe('line-b\n')
+	})
+	it('does not scan the vault index or .agents directory when applying a patch', async () => {
+		const mem = new MemoryVault({ name: 'DirectPatchVault' })
+		mem.seedFile('notes/文档🌱.md', '第一行\n旧内容\n第三行\n')
+		mem.seedFile('.agents/nutstore-sync/sessions/s1.json', '{"id":"s1"}')
+		mem.seedFile('.agents/skills/demo/SKILL.md', '---\nname: demo\n---\n')
+
+		const app = mem.app as unknown as App
+		const listSpy = vi.spyOn(app.vault.adapter, 'list')
+		const allLoadedSpy = vi.spyOn(app.vault, 'getAllLoadedFiles')
+
+		const patch = [
+			'*** Begin Patch',
+			'*** Update File: notes/文档🌱.md',
+			'@@',
+			' 第一行',
+			'-旧内容',
+			'+新内容 🚀',
+			' 第三行',
+			'*** End Patch',
+		].join('\n')
+
+		const result = await applyPatchTool.execute!(
+			{ purpose: '更新中性笔记 🌱', patch },
+			{
+				toolCallId: 'patch-no-scan',
+				messages: [],
+				context: {
+					app,
+					readTracker: createReadTracker(['notes/文档🌱.md']),
+				},
+			},
+		)
+
+		expect(result).toEqual({ applied: true, files: ['notes/文档🌱.md'] })
+		expect(mem.readTextDirect('notes/文档🌱.md')).toBe(
+			'第一行\n新内容 🚀\n第三行\n',
+		)
+		expect(listSpy).not.toHaveBeenCalled()
+		expect(allLoadedSpy).not.toHaveBeenCalled()
+	})
+
+	it('records minimal net reversible operations when updating and moving a file', async () => {
+		const mem = new MemoryVault({ name: 'UpdateMoveVault' })
+		const original = '标题：旧文档 🌱\n第二行\n'
+		mem.seedFile('notes/旧路径🌱.md', original)
+		const app = mem.app as unknown as App
+		let recorded: ReversibleToolOp[] = []
+
+		const patch = [
+			'*** Begin Patch',
+			'*** Update File: notes/旧路径🌱.md',
+			'*** Move to: archive/新路径🌿.md',
+			'@@',
+			'-标题：旧文档 🌱',
+			'+标题：新文档 🌿',
+			' 第二行',
+			'*** End Patch',
+		].join('\n')
+
+		const result = await applyPatchTool.execute!(
+			{ purpose: '更新并归档笔记 🌿', patch },
+			{
+				toolCallId: 'patch-move',
+				messages: [],
+				context: {
+					app,
+					readTracker: createReadTracker(['notes/旧路径🌱.md']),
+					recordMetadata: (_id, metadata) => {
+						recorded = metadata.reversibleOps ?? []
+					},
+				},
+			},
+		)
+
+		expect(result).toEqual({
+			applied: true,
+			files: ['notes/旧路径🌱.md', 'archive/新路径🌿.md'],
+		})
+		expect(mem.readTextDirect('notes/旧路径🌱.md')).toBeUndefined()
+		expect(mem.readTextDirect('archive/新路径🌿.md')).toBe(
+			'标题：新文档 🌿\n第二行\n',
+		)
+
+		const deletedOp = recorded.find(
+			(op) => op.operation === 'delete' && op.vaultPath === 'notes/旧路径🌱.md',
+		)
+		const createdOp = recorded.find(
+			(op) =>
+				op.operation === 'create' && op.vaultPath === 'archive/新路径🌿.md',
+		)
+		expect(deletedOp).toBeDefined()
+		expect(createdOp).toBeDefined()
+		if (deletedOp?.operation === 'delete' && deletedOp.before.kind === 'file') {
+			const beforeBytes = await decodeReversibleFileSnapshot(deletedOp.before)
+			expect(new TextDecoder('utf-8').decode(beforeBytes)).toBe(original)
+		}
+		if (createdOp?.operation === 'create' && createdOp.after?.kind === 'file') {
+			const afterBytes = await decodeReversibleFileSnapshot(createdOp.after)
+			expect(new TextDecoder('utf-8').decode(afterBytes)).toBe(
+				'标题：新文档 🌿\n第二行\n',
+			)
+		}
+	})
+
+	it('reports fileNotFound when patching a missing file that was previously marked read', async () => {
+		const mem = new MemoryVault({ name: 'MissingPatchVault' })
+		const patch = [
+			'*** Begin Patch',
+			'*** Update File: notes/不存在🌱.md',
+			'@@',
+			'-a',
+			'+b',
+			'*** End Patch',
+		].join('\n')
+
+		await expect(
+			applyPatchTool.execute!(
+				{ purpose: '验证缺失文件报错', patch },
+				{
+					toolCallId: 'patch-missing',
+					messages: [],
+					context: {
+						app: mem.app as unknown as App,
+						readTracker: createReadTracker(['notes/不存在🌱.md']),
+					},
+				},
+			),
+		).rejects.toThrow(/notes\/不存在🌱\.md/)
+	})
+
+	it('adds, updates, moves, and deletes files inside hidden directories', async () => {
+		const mem = new MemoryVault({ name: 'HiddenDirPatchVault' })
+		mem.seedFile('.hidden/已有文档🌿.md', '第一行\n旧段落 🌱\n')
+		mem.seedFile('.hidden/待删文档🗑️.md', '临时草稿\n')
+		const app = mem.app as unknown as App
+		let recorded: ReversibleToolOp[] = []
+
+		const patch = [
+			'*** Begin Patch',
+			'*** Add File: .hidden/嵌套目录📁/新建笔记🌱.md',
+			'+标题：隐藏目录新建文档 🌱',
+			'+第二行中性内容',
+			'*** Update File: .hidden/已有文档🌿.md',
+			'*** Move to: .agents/归档目录📦/迁移文档🌿.md',
+			'@@',
+			' 第一行',
+			'-旧段落 🌱',
+			'+新段落 🚀',
+			'*** Delete File: .hidden/待删文档🗑️.md',
+			'*** End Patch',
+		].join('\n')
+
+		const result = await applyPatchTool.execute!(
+			{ purpose: '验证隐藏目录增删改迁', patch },
+			{
+				toolCallId: 'patch-hidden-dir',
+				messages: [],
+				context: {
+					app,
+					readTracker: createReadTracker([
+						'.hidden/已有文档🌿.md',
+						'.hidden/待删文档🗑️.md',
+					]),
+					recordMetadata: (_id, metadata) => {
+						recorded = metadata.reversibleOps ?? []
+					},
+				},
+			},
+		)
+
+		expect(result).toEqual({
+			applied: true,
+			files: [
+				'.hidden/嵌套目录📁/新建笔记🌱.md',
+				'.hidden/已有文档🌿.md',
+				'/.agents/归档目录📦/迁移文档🌿.md',
+				'.hidden/待删文档🗑️.md',
+			],
+		})
+		expect(mem.readTextDirect('.hidden/嵌套目录📁/新建笔记🌱.md')).toBe(
+			'标题：隐藏目录新建文档 🌱\n第二行中性内容\n',
+		)
+		expect(mem.readTextDirect('.hidden/已有文档🌿.md')).toBeUndefined()
+		expect(mem.readTextDirect('.agents/归档目录📦/迁移文档🌿.md')).toBe(
+			'第一行\n新段落 🚀\n',
+		)
+		expect(mem.readTextDirect('.hidden/待删文档🗑️.md')).toBeUndefined()
+		expect(
+			recorded.some(
+				(op) =>
+					op.operation === 'create' &&
+					op.vaultPath === '.hidden/嵌套目录📁/新建笔记🌱.md',
+			),
+		).toBe(true)
+		expect(
+			recorded.some(
+				(op) =>
+					op.operation === 'create' &&
+					op.vaultPath === '/.agents/归档目录📦/迁移文档🌿.md',
+			),
+		).toBe(true)
+		expect(
+			recorded.some(
+				(op) =>
+					op.operation === 'delete' && op.vaultPath === '.hidden/待删文档🗑️.md',
+			),
+		).toBe(true)
+	})
+
+	it('rejects duplicate raw target paths before mutating any file', async () => {
+		const mem = new MemoryVault({ name: 'DuplicatePatchTargetVault' })
+		mem.seedFile('notes/重复目标 🌱.md', '第一行\n旧值\n第二行\n')
+		const patch = [
+			'*** Begin Patch',
+			'*** Update File: notes/重复目标 🌱.md',
+			'@@',
+			' 第一行',
+			'-旧值',
+			'+改一次',
+			'*** Update File: notes/重复目标 🌱.md',
+			'@@',
+			' 改一次',
+			'-第二行',
+			'+改两次',
+			'*** End Patch',
+		].join('\n')
+
+		await expect(
+			applyPatchTool.execute!(
+				{ purpose: '验证重复目标拒绝', patch },
+				{
+					toolCallId: 'patch-dup',
+					messages: [],
+					context: {
+						app: mem.app as unknown as App,
+						readTracker: createReadTracker(['notes/重复目标 🌱.md']),
+					},
+				},
+			),
+		).rejects.toThrow(/multiple operations target/)
+		expect(mem.readTextDirect('notes/重复目标 🌱.md')).toBe(
+			'第一行\n旧值\n第二行\n',
+		)
+	})
+
+	it('rolls back earlier adds, updates, and deletes when a multi-file patch fails mid-apply', async () => {
+		const mem = new MemoryVault({ name: 'RollbackPatchVault' })
+		mem.seedFile('.hidden/保留 📝.md', '已有占位\n')
+		mem.seedFile('notes/现有 📘.md', '标题\n原始内容 🌱\n')
+		mem.seedFile('notes/待删 🌿.md', '保留原始内容 🧭\n')
+		const app = mem.app as unknown as App
+		const permissionGuard = vi.fn(async () => {})
+		let guardCallsBeforeFailure = -1
+		const baseWriteBinary = app.vault.adapter.writeBinary.bind(
+			app.vault.adapter,
+		)
+		vi.spyOn(app.vault.adapter, 'writeBinary').mockImplementation(
+			async (path, data, opts) => {
+				if (path === '.hidden/阻塞 🚫.md') {
+					guardCallsBeforeFailure = permissionGuard.mock.calls.length
+					throw new Error('simulated mid-apply write failure')
+				}
+				return baseWriteBinary(path, data, opts)
+			},
+		)
+		let recorded: ReversibleToolOp[] = []
+
+		const patch = [
+			'*** Begin Patch',
+			'*** Add File: .hidden/新增 🌱.md',
+			'+临时新建行',
+			'*** Update File: notes/现有 📘.md',
+			'@@',
+			' 标题',
+			'-原始内容 🌱',
+			'+已修改但应回滚 🚀',
+			'*** Delete File: notes/待删 🌿.md',
+			'*** Add File: .hidden/阻塞 🚫.md',
+			'+触发失败',
+			'*** End Patch',
+		].join('\n')
+
+		await expect(
+			applyPatchTool.execute!(
+				{ purpose: '验证多文件原子回滚 🌱', patch },
+				{
+					toolCallId: 'patch-rollback',
+					messages: [],
+					context: {
+						app,
+						permissionGuard,
+						readTracker: createReadTracker([
+							'notes/现有 📘.md',
+							'notes/待删 🌿.md',
+						]),
+						recordMetadata: (_id, metadata) => {
+							recorded = metadata.reversibleOps ?? []
+						},
+					},
+				},
+			),
+		).rejects.toThrow('simulated mid-apply write failure')
+
+		expect(mem.readTextDirect('.hidden/新增 🌱.md')).toBeUndefined()
+		expect(mem.readTextDirect('notes/现有 📘.md')).toBe('标题\n原始内容 🌱\n')
+		expect(mem.readTextDirect('notes/待删 🌿.md')).toBe('保留原始内容 🧭\n')
+		expect(mem.readTextDirect('.hidden/阻塞 🚫.md')).toBeUndefined()
+		// Forward writes/deletes may prompt permissionGuard; rollback itself must not re-prompt.
+		expect(guardCallsBeforeFailure).toBeGreaterThan(0)
+		expect(permissionGuard).toHaveBeenCalledTimes(guardCallsBeforeFailure)
+		expect(recorded).toEqual([])
 	})
 })

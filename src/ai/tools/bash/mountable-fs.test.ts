@@ -367,4 +367,44 @@ describe('mounted directory enumeration', () => {
 			).toBe('{"mode":"b","normalized":"已规范化 🧭"}\n')
 		}
 	})
+
+	it('resolves mount prefixes case-insensitively and preserves child mounts across cp', async () => {
+		const base = new InMemoryFs({
+			'/工作区 Workspace 🌿/普通 Normal.md': '底层内容 Base 🌱',
+			'/工作区 Workspace 🌿/apps/不应读取.md': '被覆盖 Shadowed',
+		})
+		const childMount = new InMemoryFs({
+			'/插件 App 📘/数据 data.json': '{"内容":"挂载数据 🚀"}',
+		})
+		const archive = new InMemoryFs()
+		const fs = new MountableFs({
+			base,
+			mounts: [
+				{
+					mountPoint: '/工作区 Workspace 🌿/apps',
+					filesystem: childMount,
+				},
+				{
+					mountPoint: '/归档 Archive 📦',
+					filesystem: archive,
+				},
+			],
+		})
+
+		expect(
+			await fs.readFile('/工作区 workspace 🌿/APPS/插件 App 📘/数据 data.json'),
+		).toBe('{"内容":"挂载数据 🚀"}')
+
+		await fs.cp('/工作区 Workspace 🌿', '/归档 archive 📦/备份 🗂️', {
+			recursive: true,
+		})
+
+		expect(await archive.readFile('/备份 🗂️/普通 Normal.md')).toBe(
+			'底层内容 Base 🌱',
+		)
+		expect(
+			await archive.readFile('/备份 🗂️/apps/插件 App 📘/数据 data.json'),
+		).toBe('{"内容":"挂载数据 🚀"}')
+		expect(await archive.exists('/备份 🗂️/apps/不应读取.md')).toBe(false)
+	})
 })

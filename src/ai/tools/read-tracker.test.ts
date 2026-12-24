@@ -1,14 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import { createFragmentReadTracker } from '~/ai/tools/file-operation'
-import { type ChatFragment } from '~/ai/chat/domain'
+type ReadHistory = Parameters<typeof createFragmentReadTracker>[0]
 
 describe('createFragmentReadTracker', () => {
 	it('reports a path as read when it was in readVaultPaths at creation', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
+		const fragment: ReadHistory = {
 			readVaultPaths: ['notes/a.md'],
 		}
 		const tracker = createFragmentReadTracker(fragment)
@@ -18,12 +14,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('does not report a path as read when marked after tracker creation (batch-snapshot)', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const tracker = createFragmentReadTracker(fragment)
 
 		expect(tracker.hasRead('notes/a.md')).toBe(false)
@@ -33,12 +24,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('allows a path marked in a previous batch to be read in the next batch', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const batch1Tracker = createFragmentReadTracker(fragment)
 		batch1Tracker.markRead('notes/a.md')
 		expect(batch1Tracker.hasRead('notes/a.md')).toBe(false)
@@ -48,12 +34,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('deduplicates markRead calls for the same path', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const tracker = createFragmentReadTracker(fragment)
 
 		tracker.markRead('notes/a.md')
@@ -64,12 +45,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('tracks multiple distinct paths across batches', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const batch1 = createFragmentReadTracker(fragment)
 		batch1.markRead('notes/a.md')
 		batch1.markRead('notes/b.md')
@@ -82,12 +58,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('initializes readVaultPaths lazily when undefined', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		expect(fragment.readVaultPaths).toBeUndefined()
 
 		const tracker = createFragmentReadTracker(fragment)
@@ -97,12 +68,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('does not throw when markRead receives an empty path', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const tracker = createFragmentReadTracker(fragment)
 
 		expect(() => tracker.markRead('')).not.toThrow()
@@ -110,23 +76,14 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('hasRead returns false when readVaultPaths is undefined', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const tracker = createFragmentReadTracker(fragment)
 
 		expect(tracker.hasRead('notes/a.md')).toBe(false)
 	})
 
 	it('hasRead does not mutate the fragment', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
+		const fragment: ReadHistory = {
 			readVaultPaths: ['notes/a.md'],
 		}
 		const tracker = createFragmentReadTracker(fragment)
@@ -138,11 +95,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('accepts an explicit readSnapshot parameter', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
+		const fragment: ReadHistory = {
 			readVaultPaths: ['notes/live.md'],
 		}
 		const snapshot = new Set(['notes/snapshot-only.md'])
@@ -157,12 +110,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('resetSnapshot advances to include reads from the current batch', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const tracker = createFragmentReadTracker(fragment)
 
 		tracker.markRead('notes/a.md')
@@ -174,12 +122,7 @@ describe('createFragmentReadTracker', () => {
 	})
 
 	it('resetSnapshot picks up reads from multiple batches', () => {
-		const fragment: ChatFragment = {
-			id: 'f1',
-			createdAt: 0,
-			updatedAt: 0,
-			messages: [],
-		}
+		const fragment: ReadHistory = {}
 		const tracker = createFragmentReadTracker(fragment)
 
 		tracker.markRead('notes/a.md')
