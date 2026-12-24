@@ -1,8 +1,10 @@
 import type { App } from 'obsidian'
-import type { AIProviderConfig } from '~/ai/core/types'
 import type NutstorePlugin from '~/index'
 import type { ModuleState } from '~/modules/lifecycle'
-import type { ChatboxLocation, SessionAppOpenMode } from '~/settings'
+import type {
+	AIProviderConfig,
+	DeviceSettings,
+} from '~/migrations/versioned-types'
 import { assert } from './assert'
 
 /**
@@ -29,13 +31,13 @@ export const MODULE_STATE = {
 } as const
 
 export const CHATBOX_LOCATION = {
-	Sidebar: 'sidebar' as ChatboxLocation,
-	Editor: 'editor' as ChatboxLocation,
+	Sidebar: 'sidebar' as DeviceSettings['ai']['chatboxLocation'],
+	Editor: 'editor' as DeviceSettings['ai']['chatboxLocation'],
 } as const
 
 export const SESSION_APP_OPEN_MODE = {
-	Automatic: 'automatic' as SessionAppOpenMode,
-	Manual: 'manual' as SessionAppOpenMode,
+	Automatic: 'automatic' as DeviceSettings['ai']['sessionAppOpenMode'],
+	Manual: 'manual' as DeviceSettings['ai']['sessionAppOpenMode'],
 } as const
 
 export function appDirectoryPath(id: string): string {

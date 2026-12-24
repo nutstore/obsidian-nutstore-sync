@@ -15,10 +15,10 @@ export default class I18nService extends BaseService {
 	update = async () => {
 		try {
 			if (this.plugin.settings.language) {
-				void i18n.changeLanguage(this.plugin.settings.language.toLowerCase())
+				await i18n.changeLanguage(this.plugin.settings.language.toLowerCase())
 			} else {
 				const code = navigator.language.split('-')[0]
-				void i18n.changeLanguage(code.toLowerCase())
+				await i18n.changeLanguage(code.toLowerCase())
 			}
 		} catch (e) {
 			logger.error(e)

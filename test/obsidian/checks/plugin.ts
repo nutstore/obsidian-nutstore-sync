@@ -1,5 +1,4 @@
 import { requireApiVersion, type App } from 'obsidian'
-import type { ModuleState } from '~/modules/lifecycle'
 import type { SyncRunSnapshot } from '~/services/progress.service'
 import { assert } from './assert'
 import {
@@ -51,7 +50,7 @@ async function withNeutralProvider(
 	plugin: ReturnType<typeof getProductionPlugin>,
 	run: () => Promise<void>,
 ) {
-	const originalLocation = plugin.localSettings.ai.chatboxLocation
+	const originalLocation = plugin.settings.ai.chatboxLocation
 	const originalProviders = plugin.settings.ai.providers
 	const originalDefaultModel = plugin.settings.ai.defaultModel
 	const provider = createNeutralProvider(
@@ -67,14 +66,14 @@ async function withNeutralProvider(
 		modelId: 'neutral-model',
 	}
 	try {
-		await plugin.settingsService.saveSettings()
+		await plugin.settingsService.saveAiSettings()
 		await plugin.ai.chat.ensureSession()
 		await run()
 	} finally {
-		plugin.localSettings.ai.chatboxLocation = originalLocation
+		plugin.settings.ai.chatboxLocation = originalLocation
 		plugin.settings.ai.providers = originalProviders
 		plugin.settings.ai.defaultModel = originalDefaultModel
-		await plugin.settingsService.saveSettings()
+		await plugin.settingsService.saveAiSettings()
 	}
 }
 
@@ -84,7 +83,7 @@ export async function loadsProductionPlugin(app: App) {
 
 export async function opensChatboxInChosenLocationAndSetupFlow(app: App) {
 	const plugin = getProductionPlugin(app)
-	const originalLocation = plugin.localSettings.ai.chatboxLocation
+	const originalLocation = plugin.settings.ai.chatboxLocation
 	const originalProviders = plugin.settings.ai.providers
 	const originalDefaultModel = plugin.settings.ai.defaultModel
 	const provider = createNeutralProvider(
@@ -94,10 +93,10 @@ export async function opensChatboxInChosenLocationAndSetupFlow(app: App) {
 
 	try {
 		// 1. Without any provider configured, setup opens in the editor split then moves to sidebar once configured.
-		plugin.localSettings.ai.chatboxLocation = CHATBOX_LOCATION.Sidebar
+		plugin.settings.ai.chatboxLocation = CHATBOX_LOCATION.Sidebar
 		plugin.settings.ai.providers = {}
 		plugin.settings.ai.defaultModel = undefined
-		await plugin.settingsService.saveSettings()
+		await plugin.settingsService.saveAiSettings()
 		await plugin.ai.chat.ensureSession()
 		app.workspace.detachLeavesOfType(CHATBOX_VIEW_TYPE)
 
@@ -116,7 +115,7 @@ export async function opensChatboxInChosenLocationAndSetupFlow(app: App) {
 			providerId: provider.id,
 			modelId: 'neutral-model',
 		}
-		await plugin.settingsService.saveSettings()
+		await plugin.settingsService.saveAiSettings()
 
 		const deadline = performance.now() + 2_000
 		while (performance.now() < deadline) {
@@ -145,7 +144,7 @@ export async function opensChatboxInChosenLocationAndSetupFlow(app: App) {
 			CHATBOX_LOCATION.Editor,
 			CHATBOX_LOCATION.Sidebar,
 		]) {
-			plugin.localSettings.ai.chatboxLocation = location
+			plugin.settings.ai.chatboxLocation = location
 			await plugin.ai.openChatbox()
 			const leaves = app.workspace.getLeavesOfType(CHATBOX_VIEW_TYPE)
 			assert(leaves.length === 1, 'Changing location duplicated the Chatbox')
@@ -169,10 +168,10 @@ export async function opensChatboxInChosenLocationAndSetupFlow(app: App) {
 			)
 		}
 	} finally {
-		plugin.localSettings.ai.chatboxLocation = originalLocation
+		plugin.settings.ai.chatboxLocation = originalLocation
 		plugin.settings.ai.providers = originalProviders
 		plugin.settings.ai.defaultModel = originalDefaultModel
-		await plugin.settingsService.saveSettings()
+		await plugin.settingsService.saveAiSettings()
 		app.workspace.detachLeavesOfType(CHATBOX_VIEW_TYPE)
 	}
 }
@@ -187,7 +186,7 @@ export async function keepsChatboxMobileLayoutAndWorkspacePickerStable(
 			CHATBOX_LOCATION.Editor,
 			CHATBOX_LOCATION.Sidebar,
 		]) {
-			plugin.localSettings.ai.chatboxLocation = location
+			plugin.settings.ai.chatboxLocation = location
 			await plugin.ai.openChatbox()
 			const view = app.workspace.getLeavesOfType(CHATBOX_VIEW_TYPE)[0]!.view
 			try {
@@ -216,8 +215,8 @@ export async function keepsChatboxMobileLayoutAndWorkspacePickerStable(
 
 export async function respectsSessionAppOpenMode(app: App) {
 	const plugin = getProductionPlugin(app)
-	const originalMode = plugin.localSettings.ai.sessionAppOpenMode
-	const originalLocation = plugin.localSettings.ai.chatboxLocation
+	const originalMode = plugin.settings.ai.sessionAppOpenMode
+	const originalLocation = plugin.settings.ai.chatboxLocation
 	const id = 'org.example.session_opening'
 	app.workspace.detachLeavesOfType(CHATBOX_VIEW_TYPE)
 	await plugin.ai.workspaces.create(id, '中性工具 Neutral tool 🌱')
@@ -236,14 +235,14 @@ export async function respectsSessionAppOpenMode(app: App) {
 				CHATBOX_LOCATION.Sidebar,
 				CHATBOX_LOCATION.Editor,
 			]) {
-				plugin.localSettings.ai.chatboxLocation = location
+				plugin.settings.ai.chatboxLocation = location
 				for (const mode of [
 					SESSION_APP_OPEN_MODE.Manual,
 					SESSION_APP_OPEN_MODE.Automatic,
 				]) {
 					app.workspace.detachLeavesOfType(CHATBOX_VIEW_TYPE)
 					app.workspace.detachLeavesOfType(APP_VIEW_TYPE)
-					plugin.localSettings.ai.sessionAppOpenMode = mode
+					plugin.settings.ai.sessionAppOpenMode = mode
 					pending = []
 					// Open the real production ChatBox view so its own ChatWorkspacePanel runs.
 					await plugin.ai.openChatbox()
@@ -272,8 +271,8 @@ export async function respectsSessionAppOpenMode(app: App) {
 			app.workspace.detachLeavesOfType(CHATBOX_VIEW_TYPE)
 			app.workspace.detachLeavesOfType(APP_VIEW_TYPE)
 			plugin.ai.openApp = originalOpen
-			plugin.localSettings.ai.sessionAppOpenMode = originalMode
-			plugin.localSettings.ai.chatboxLocation = originalLocation
+			plugin.settings.ai.sessionAppOpenMode = originalMode
+			plugin.settings.ai.chatboxLocation = originalLocation
 			await plugin.ai.chat.selectWorkspace(undefined)
 			await plugin.ai.workspaces.remove(id)
 		}
@@ -316,13 +315,13 @@ export async function rendersSearchableSettingsAndVaultSkills(
 		)
 	})
 
-	const originalSave = plugin.settingsService.saveSettings
+	const originalSave = plugin.settingsService.saveAiSettings
 	let pendingSave: Promise<void> | undefined
 	try {
 		plugin.settings.ai.disabledSkills = originalDisabled.filter(
 			(name) => name !== 'settings-probe-skill',
 		)
-		plugin.settingsService.saveSettings = function () {
+		plugin.settingsService.saveAiSettings = function () {
 			pendingSave = originalSave.call(this)
 			return pendingSave
 		}
@@ -471,7 +470,7 @@ export async function rendersSearchableSettingsAndVaultSkills(
 	} finally {
 		host.searchComponent.setValue('')
 		host.close()
-		plugin.settingsService.saveSettings = originalSave
+		plugin.settingsService.saveAiSettings = originalSave
 		plugin.settings.language = language
 		plugin.settings.ai.disabledSkills = originalDisabled
 		await plugin.i18nService.update()
@@ -501,7 +500,12 @@ export async function rendersSyncProgressAndScanIssues(app: App) {
 	progress.run = syncing
 
 	try {
-		progress.showProgressModal()
+		plugin.sync.status.updateSyncStatus({ text: 'Syncing / 同步中 🌱' })
+		const statusButton = document.querySelector<HTMLButtonElement>(
+			'button.ns-sync-status-button',
+		)
+		assert(statusButton, 'Sync status button did not mount')
+		statusButton.click()
 		const modal = document.querySelector('.modal.nutstore-sync-progress-modal')
 		assert(modal instanceof HTMLElement, 'Sync progress modal did not open')
 		assert(
@@ -581,12 +585,59 @@ export async function rendersSyncProgressAndScanIssues(app: App) {
 			!document.querySelector('.modal.nutstore-sync-progress-modal'),
 			'Sync progress modal did not close',
 		)
-		progress.showProgressModal()
+		const failedPath = '失败的同步示例📁.md'
+		progress.run = {
+			...syncing,
+			status: 'failedTasks',
+			endedAt: Date.now(),
+			total: 2,
+			failedCount: 1,
+			completed: [
+				{
+					kind: 'upload',
+					localPath: failedPath,
+					success: false,
+					error: 'Upload rejected',
+				},
+				{ kind: 'upload', localPath: '成功的同步示例🌱.md', success: true },
+			],
+		}
+		plugin.sync.status.setLastSyncTime(Date.now(), 1)
+		statusButton.click()
+		const reopened = document.querySelector<HTMLElement>(
+			'.modal.nutstore-sync-progress-modal',
+		)
 		assert(
-			document.querySelector('.modal.nutstore-sync-progress-modal'),
-			'Reopened sync progress did not mount',
+			reopened?.dataset.state === 'failedTasks' &&
+				reopened
+					.querySelector('.nutstore-sync-progress__file-row')
+					?.textContent?.includes(failedPath),
+			'Clicking a finished sync did not reopen the outcome with failed files first',
+		)
+		progress.closeProgressModal()
+		progress.run = {
+			...syncing,
+			status: 'error',
+			error: new Error('Invalid response: 403 Forbidden'),
+			endedAt: Date.now(),
+		}
+		statusButton.click()
+		const failure = document.querySelector<HTMLElement>(
+			'.modal.nutstore-sync-progress-modal',
+		)
+		const card = failure?.querySelector<HTMLElement>(
+			'.nutstore-sync-progress__card',
+		)
+		assert(
+			failure?.dataset.state === 'error' &&
+				failure.innerText.includes('403') &&
+				card &&
+				window.getComputedStyle(card).display === 'none' &&
+				!failure.querySelector('.nutstore-sync-progress__file-row'),
+			'403 before file tasks must show the current rejection, not a zero-progress card or old rows',
 		)
 	} finally {
+		plugin.sync.status.updateSyncStatus({ text: '' })
 		plugin.settings.language = language
 		await plugin.i18nService.update()
 		progress.closeProgressModal()
@@ -637,12 +688,28 @@ export async function hotTogglesFeatureModules(app: App) {
 					'Disabled AI opened or retained a ChatBox',
 				)
 			}
-			const local = JSON.parse(
-				await app.vault.adapter.read(`${plugin.manifest.dir}/data.local.json`),
-			) as { modules: Record<'sync' | 'ai', ModuleState> }
+			const appId = (app as typeof app & { appId: string }).appId
+			const localDir = `${app.vault.configDir}/plugins/${PLUGIN_ID}/.local/${appId}`
+			const localPath = `${localDir}/aead/data/settings.json`
+			const localBytes = new Uint8Array(
+				await app.vault.adapter.readBinary(localPath),
+			)
+			const localText = new TextDecoder().decode(localBytes)
+			await plugin.settingsService.loadLocalSettings()
 			assert(
-				local.modules.sync === state(sync) && local.modules.ai === state(ai),
+				plugin.localSettings.modules.sync === state(sync) &&
+					plugin.localSettings.modules.ai === state(ai),
 				'Module states were not persisted device-locally',
+			)
+			assert(
+				localBytes.byteLength > 28 && !localText.includes('"modules"'),
+				'Device-local settings were not encrypted',
+			)
+			assert(
+				!(await app.vault.adapter.exists(
+					`${plugin.manifest.dir}/data.local.json`,
+				)),
+				'V162 device settings were written again',
 			)
 			const synced = ((await plugin.loadData()) ?? {}) as Record<
 				string,

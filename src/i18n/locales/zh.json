@@ -3,6 +3,10 @@
 		"filenameUnsupportedChars": "文件 {{path}} 包含不支持的字符：{{chars}}"
 	},
 	"settings": {
+		"deviceReadFailed": "无法读取设备设置，已使用可用设置。保存当前设备设置会覆盖无法读取的文件。",
+		"saveCurrentDeviceSettings": "保存当前设备设置",
+		"deviceSettingsSaved": "已保存设备设置。",
+		"deviceSettingsSaveFailed": "无法保存设备设置，请重试。",
 		"modules": {
 			"heading": "模块开关",
 			"syncHeading": "同步模块",
@@ -28,7 +32,7 @@
 		},
 		"remoteDir": {
 			"name": "远程目录",
-			"desc": "本仓库与坚果云的哪个文件夹同步。可点右侧文件夹按钮可视化选择。",
+			"desc": "选择或新建笔记库所在的文件夹。",
 			"placeholder": "例如 /MyNotes"
 		},
 		"checkConnection": {
@@ -51,15 +55,14 @@
 		"conflictStrategy": {
 			"name": "冲突解决策略",
 			"desc": "选择解决文件冲突的方式。\n注意：建议在使用自动合并功能前，先手动备份重要文件，以防数据丢失。",
-			"noConflictMerge": "无冲突合并",
-			"diff3": "自动合并（保留冲突标记）",
+			"nsConflict": "安全合并，否则保留库文件的两个版本",
 			"localPriority": "本地优先（覆盖服务器）",
 			"serverPriority": "服务器优先（覆盖本地）"
 		},
 		"loginMode": {
 			"name": "登录方式",
 			"manual": "手动输入",
-			"sso": "单点登录"
+			"sso": "坚果云登录"
 		},
 		"ssoStatus": {
 			"loggedIn": "已登录",
@@ -179,6 +182,7 @@
 					"empty": "服务端暂未返回额度或用量信息。",
 					"updatedAt": "更新于 {{time}}",
 					"availableCredit": "当前可用积分",
+					"recharge": "充值积分",
 					"requestLimit": "请求限额",
 					"monthly": "月度积分",
 					"grant": "赠送积分",
@@ -429,12 +433,6 @@
 			"name": "实时同步",
 			"desc": "文件修改后自动进行同步"
 		},
-		"syncMode": {
-			"name": "同步模式",
-			"desc": "文件很多时建议选“宽松”，速度更快：它会跳过两边都存在、同名且大小相同但从未同步过的文件。严格模式会逐一比对。",
-			"strict": "严格",
-			"loose": "宽松"
-		},
 		"syncPolicy": {
 			"name": "同步策略",
 			"desc": "控制本机与云端如何同步变更。带“覆盖”或“还原”的策略会删除另一端的多余文件，请谨慎使用。",
@@ -608,9 +606,9 @@
 			"bookmarksTitle": "启用书签同步",
 			"bookmarksDesc": "仅同步 {{configDir}}/bookmarks.json，其他配置文件不受影响。",
 			"warnTitle": "启用完整配置目录同步？",
-			"warnSyncs": "同步内容：插件设置（data.json）、插件二进制（main.js）、主题、代码片段等所有配置文件。",
-			"warnExcludes": "自动排除：{{configDir}}/plugins/**/node_modules、{{configDir}}/plugins/**/.git 和 {{configDir}}/plugins/**/.pnpm-store。",
-			"warnConflict": "冲突处理：两端同一文件均有修改时，保留修改时间较新的版本，另一端的修改将被覆盖。",
+			"warnSyncs": "同步插件的程序和设置、主题、代码片段等配置文件。",
+			"warnExcludes": "自动排除插件目录下的 node_modules、.git 和 .pnpm-store。坚果云同步插件自身按普通插件参与同步。",
+			"warnConflict": "双向同步使用安全合并时，插件和主题版本冲突会在手动同步前由你选择。",
 			"warnRisk": "风险：多台设备同时运行 Obsidian 容易引发冲突；插件设置变更后可能需要重启 Obsidian 才能生效。",
 			"warnPruned": "规则 `{{rule}}` 会排除 {{configDir}} 本身，导致配置文件夹无法同步。若要同步配置文件夹，请先在过滤规则里禁用这条规则。",
 			"syncNotice": "配置文件夹无法同步：规则 `{{rule}}` 排除了 {{configDir}}。若要同步，请先禁用这条规则。",
@@ -656,7 +654,7 @@
 		"cache": {
 			"title": "缓存管理",
 			"clearName": "清除本地缓存",
-			"clearDesc": "删除当前设备上的本地缓存数据。此操作无法撤销，会导致下次同步前需要重新建立缓存。仅影响当前设备，不会影响您在坚果云中的数据。",
+			"clearDesc": "清除当前设备、账号和远程目录对应的本地缓存，不会修改坚果云文件。",
 			"clear": "清除",
 			"confirm": "确认清除",
 			"cleared": "缓存已成功清除",
@@ -667,7 +665,7 @@
 				"confirm": "确认清除",
 				"syncRecordCache": {
 					"name": "同步记录缓存",
-					"desc": "跟踪每个文件的同步状态。"
+					"desc": "清除后，下次同步将按无历史记录处理。"
 				},
 				"blobCache": {
 					"name": "文件快照缓存",
@@ -694,6 +692,12 @@
 		"message": "AI 正在请求执行以下文件操作：",
 		"purpose": "用途",
 		"sessionScopeHint": "“自动同意该操作”仅在当前会话生效，重启 Obsidian 后将恢复询问。",
+		"app": {
+			"title": "App 权限请求",
+			"label": "App「{{title}}」正在请求权限",
+			"message": "该 App 正在请求执行以下文件操作：",
+			"scopeHint": "“自动同意该操作”将对该 App 持续生效，可在 App 权限管理中撤销。"
+		},
 		"allowOnce": "同意",
 		"alwaysAllow": "自动同意该操作",
 		"deny": "拒绝",
@@ -739,9 +743,6 @@
 				"confirmBeforeDeleteInAutoSync": {
 					"name": "自动同步删除前确认"
 				},
-				"syncMode": {
-					"name": "同步模式"
-				},
 				"conflictStrategy": {
 					"name": "冲突解决策略"
 				},
@@ -758,15 +759,25 @@
 	"sync": {
 		"error": {
 			"localPathNotFound": "本地路径未找到: {{path}}",
-			"mergeNotSupported": "该文件类型暂不支持合并",
-			"failedToAutoMerge": "自动合并失败",
-			"failedToUploadMerged": "上传合并内容失败",
-			"requestsTooFrequent": "请求过于频繁，请等待几分钟后再试",
+			"remotePathIsDirectory": "无法处理：远端路径 {{path}} 是目录",
+			"localPathIsDirectory": "无法处理：本地路径 {{path}} 是目录",
+			"conflictCopyNotAllowed": "无法保留冲突副本：路径 {{path}} 不允许创建冲突副本",
+			"conflictRemoteSnapshotUnverified": "无法保留冲突副本：无法验证远端冲突快照 {{path}}",
+			"conflictCopyPathUnavailable": "无法创建冲突副本：路径 {{path}} 不可用",
+			"conflictCopyPathOccupied": "无法创建冲突副本：路径 {{path}} 已被占用",
+			"conflictCopyPathIsDirectory": "无法创建冲突副本：路径 {{path}} 是目录",
+			"conflictLocalSnapshotChanged": "无法继续合并：本地文件 {{path}} 在同步期间发生变化，请重试",
+			"conflictSnapshotChanged": "无法继续合并：文件 {{path}} 在同步期间发生变化，请重试",
+			"conflictCopyChanged": "无法继续合并：冲突副本 {{path}} 在同步期间发生变化",
+			"conflictResolutionUnverified": "无法确认合并结果：{{path}} 写入后校验失败",
+			"requestsTooFrequent": "短时间内请求较多，请稍后再试。",
 			"accountNotConfigured": "尚未配置坚果云账号，请先在设置中配置账号信息",
 			"ssoTokenInvalid": "登录已失效，请在设置中重新登录。",
-			"skippedRemoteRemovalAfterFailedMove": "由于此前从该路径移动文件失败，已跳过远程删除"
+			"skippedRemoteRemovalAfterFailedMove": "由于此前从该路径移动文件失败，已跳过远程删除",
+			"moveSourceChanged": "移动前远程文件已发生变化",
+			"fileChanged": "文件刚刚发生变化，将在下次同步时重新检查。",
+			"network": "无法连接坚果云，请检查网络后重试。"
 		},
-		"requestsTooFrequent": "请求过于频繁，插件将在 {{time}} 后自动继续同步任务",
 		"preparing": "📋 准备同步",
 		"preparation": {
 			"progressLabel": "扫描进度",
@@ -778,9 +789,8 @@
 			"loadingState": "正在读取同步状态…",
 			"scanningRemote": "正在扫描远端目录…",
 			"checkingChanges": "正在检查远端变化…",
-			"retryingRemote": "服务器繁忙，30 秒后重试…",
+			"retryingRemote": "短时间内请求较多，稍后将自动重试…",
 			"analyzing": "正在分析文件差异…",
-			"savingCache": "正在保存远端遍历缓存…",
 			"traversalStats": "已扫描 {{processed}} 个目录，待扫描 {{queued}} 个目录，已发现 {{items}} 个项目",
 			"incrementalStats": "已处理 {{changes}} 项远端变化"
 		},
@@ -788,6 +798,12 @@
 		"complete": "✅ 同步完成",
 		"completeWithFailed": "❌ 同步完成，但有 {{failedCount}} 个任务失败",
 		"failedWithError": "同步失败，错误信息: {{error}}",
+		"remoteRejected": "坚果云拒绝了本次同步（403）。请登录坚果云查看具体原因。",
+		"remoteErrors": {
+			"TrafficRateExhausted": "坚果云流量不足，请升级账号或等待流量恢复后重试。",
+			"StorageSpaceExhausted": "坚果云存储空间不足，请升级账号或释放云端空间后重试。",
+			"AccountExpired": "坚果云账号或目标文件夹所属账号已到期，请续费后重新同步。"
+		},
 		"incompleteScanAutoRetry": "本次文件扫描未能完整完成，同步已安全停止，未执行任何文件更改。插件将在下次自动同步时重新尝试，你也可以稍后手动同步。",
 		"incompleteScanManualRetry": "本次文件扫描未能完整完成，同步已安全停止，未执行任何文件更改。请稍后手动重试。",
 		"progress": "同步进度: {{percent}}%",
@@ -798,6 +814,15 @@
 		"hideButton": "隐藏",
 		"closeButton": "关闭",
 		"showProgressButton": "显示同步进度",
+		"menuTitle": "坚果云同步",
+		"ignoreFile": "忽略此文件",
+		"ignoreFolder": "忽略此文件夹",
+		"restoreSync": "恢复同步",
+		"removePathExclusion": "移除此路径的排除规则",
+		"excludedByOtherRules": "已被其他过滤规则排除",
+		"restoredSyncNotice": "已移除 {{path}} 的排除规则，下次同步时会重新检查。",
+		"stillExcludedNotice": "已移除 {{path}} 的排除规则，该路径仍被其他规则排除。",
+		"removePathExclusionFailed": "移除排除规则失败",
 		"noRunYet": "尚未开始同步",
 		"percentComplete": "{{percent}}%",
 		"currentFile": "{{path}}",
@@ -813,7 +838,6 @@
 		"cancelling": "正在停止同步",
 		"cancellingHint": "正在等待当前请求结束。Obsidian 无法中止已发出的上传请求；结束后将停止同步，届时可重新开始。",
 		"cancelled": "同步已取消",
-		"suggestUseClientForManyTasks": "提示：当同步任务较多时，建议使用坚果云客户端同步，可获得更好的性能和稳定性，插件更适合在移动端使用！",
 		"fileOp": {
 			"createLocalDir": "创建本地目录",
 			"createRemoteDir": "创建远程目录",
@@ -829,28 +853,32 @@
 			"upload": "上传",
 			"noop": "跳过",
 			"cleanRecord": "清理记录",
+			"initialCheck": "首次核对",
 			"skip": "跳过"
 		},
 		"skipReason": {
 			"file-too-large": "文件过大",
 			"folder-contains-ignored-items": "文件夹包含被忽略的文件",
-			"conflict-in-send-only-mode": "本地和云端都已变更；当前为仅发送模式，已保留云端版本",
-			"conflict-in-receive-only-mode": "本地和云端都已变更；当前为仅接收模式，已保留本地版本",
+			"conflict-in-send-only-mode": "无法安全覆盖云端版本；仅发送模式已保留云端文件",
+			"conflict-in-receive-only-mode": "无法安全覆盖本地版本；仅接收模式已保留本地文件",
 			"deleted-locally-but-changed-remotely": "本地已删除，但云端有修改；为避免误删云端改动，已跳过此项",
-			"deleted-remotely-but-changed-locally": "云端已删除，但本地有修改；为避免误删本地改动，已跳过此项"
+			"deleted-remotely-but-changed-locally": "云端已删除，但本地有修改；为避免误删本地改动，已跳过此项",
+			"path-type-conflict": "文件和文件夹同名，请重命名其中一项后重试。",
+			"path-case-conflict": "两个名称过于相似，请将其中一项改为不同的名称后重试。",
+			"release-conflict": "插件或主题文件未同步。请检查过滤规则和文件大小，或手动同步以选择版本。",
+			"manual-conflict": "两端都有修改，已保留各自版本。请核对后手动合并，或在“选择同步方式”中指定保留哪端。"
 		},
 		"confirmModal": {
 			"title": "同步确认",
 			"policyTitle": "同步方式",
-			"policyBasis": "分别与上次同步记录比较。无记录时，宽松模式视同路径、同类型且大小相同的文件为一致；严格模式按所选策略处理。",
+			"policyBasis": "首次遇到同名文件时会自动核对内容。",
 			"policyRecordNote": "“保留”或“跳过”不会标记为已同步，下一次仍会按同步记录重新判断。",
 			"message": "同步可能修改或删除本地文件，建议先手动备份重要文件。冲突可能需手动处理；首次同步需处理所有文件，耗时可能较长。",
-			"confirm": "确认同步",
 			"cancel": "取消",
 			"remoteDir": "远程目录：{{dir}}",
 			"conflictTitle": "冲突处理",
 			"rulesTitle": "同步规则",
-			"mergeFilesOnly": "合并策略仅适用于支持合并的文件。",
+			"mergeFilesOnly": "无法合并的库文件会生成冲突副本。发生冲突的配置和聊天文件保持不变。",
 			"priorityFilesOnly": "仅决定冲突文件的版本。",
 			"scope": "选择仅对本次生效",
 			"condition": "情况",
@@ -865,11 +893,35 @@
 				"receiveOnlyRevertLocalChanges": "还原本地并接收"
 			}
 		},
-		"partialScanTitle": "部分完成"
+		"partialScanTitle": "部分完成",
+		"needsAttention": "还有 {{count}} 项需要处理",
+		"retry": "重新同步",
+		"options": "选择同步方式",
+		"chooseFolder": "选择坚果云中的笔记库文件夹"
+	},
+	"release": {
+		"title": "插件与主题冲突",
+		"plugins": "插件 · {{name}}",
+		"themes": "主题 · {{name}}",
+		"local": "本地 · {{version}}",
+		"remote": "坚果云 · {{version}}",
+		"incomplete": "文件不完整",
+		"unknown": "版本未知",
+		"keepLocal": "保留本地",
+		"keepRemote": "保留云端",
+		"skip": "本次忽略",
+		"skipAll": "全部本次忽略",
+		"exclude": "永久跳过",
+		"overwriteRemote": "用本地版本覆盖坚果云上的程序和样式文件。",
+		"overwriteLocal": "用坚果云版本覆盖本地程序和样式文件。",
+		"excludeHint": "将 {{dir}} 整个目录（含设置）加入本机过滤规则。",
+		"tip": "如需在不同设备上使用不同的插件或主题，可在 Obsidian「设置 → 文件与链接」中分别指定配置文件夹，重启后生效。",
+		"apply": "应用并同步",
+		"pending": "有 {{count}} 个插件或主题冲突，请手动同步以选择版本。",
+		"changed": "版本文件已变化或前序操作失败，请重新同步。"
 	},
 	"taskList": {
 		"title": "同步任务列表",
-		"instruction": "请检查以下待执行的任务。点击\"继续\"将执行选中的任务，点击\"取消\"则跳过本次同步。",
 		"continue": "继续（{{count}}）",
 		"cancel": "取消"
 	},
@@ -883,12 +935,11 @@
 		"skipForNow": "暂时忽略"
 	},
 	"failedTasks": {
-		"title": "同步失败任务",
-		"instruction": "以下任务在同步时失败：",
-		"taskName": "任务",
-		"localPath": "本地路径",
-		"errorMessage": "失败原因",
-		"close": "关闭"
+		"ignore": "以后不同步",
+		"ignored": "已停止同步此项",
+		"ignoredNotice": "已将 {{path}} 加入过滤规则",
+		"ignoreFailed": "添加到过滤规则失败",
+		"undo": "撤销"
 	},
 	"time": {
 		"justNow": "刚刚",
@@ -952,7 +1003,7 @@
 				"baseUrlHint": "留空时使用所选协议的默认端点；兼容服务通常需要填写。",
 				"apiKeyLabel": "API Key",
 				"apiKeyPlaceholder": "输入服务提供商签发的密钥",
-				"apiKeyHint": "仅发送给该模型提供商，不会同步到坚果云。",
+				"apiKeyHint": "会随 Obsidian 配置目录同步。",
 				"corsLabel": "允许浏览器跨域请求",
 				"corsHint": "可改善支持的提供商上的流式输出；若连接异常可保持关闭。",
 				"modelsTitle": "选择可用模型",
@@ -1004,13 +1055,6 @@
 		"sessionDeleted": "会话已删除",
 		"exportSaved": "会话已导出：{{fileName}}",
 		"exportFailed": "导出会话失败",
-		"conflictResolution": {
-			"action": "使用 AI 解决 {{count}} 处冲突",
-			"prompt": "请解决上下文文件中的所有版本冲突。逐个分析 <<<<<<<、=======、>>>>>>> 标记两侧的内容，保留双方不冲突且有价值的信息，对重复内容进行语义合并，保持原有 Markdown 结构、Frontmatter、内部链接和语言风格。不要臆造文件中不存在的信息。如果两侧内容相互矛盾、无法同时成立，并且文件中没有足够依据确定取舍，请先在对话中向我提出具体问题，等待我的回答，不要修改文件或自行添加折中方案；收到回答后再继续解决冲突。完成后删除所有冲突标记，并检查结果是否连贯完整。只修改这个文件。",
-			"alreadyResolved": "文件中的冲突已经解决",
-			"modelUnavailable": "请先配置默认 AI Provider 和 Model",
-			"failed": "无法创建 AI 冲突解决会话"
-		},
 		"exportDialog": {
 			"title": "导出会话",
 			"description": "导出为 Markdown 文件并保存到笔记库。",
@@ -1036,7 +1080,6 @@
 		"exportMeta": {
 			"messageTime": "时间",
 			"emptyContent": "（无文本内容）",
-			"toolCalls": "工具调用",
 			"toolName": "工具名称",
 			"toolCallId": "工具调用 ID",
 			"duration": "运行时间"
@@ -1085,7 +1128,6 @@
 				"params": "参数",
 				"result": "结果",
 				"queuedSubmissions": "待发送",
-				"contextArea": "上下文",
 				"reasoning": "推理",
 				"todoList": "待办列表",
 				"systemNotification": "系统通知",
@@ -1112,7 +1154,6 @@
 				"processingTools": "工具处理中",
 				"noProvider": "未选择 Provider",
 				"noModel": "未选择 Model",
-				"taskDispatching": "正在派发…",
 				"running": "运行中",
 				"completed": "已完成",
 				"failed": "失败",
@@ -1152,7 +1193,6 @@
 					"title": "删除消息",
 					"userConfirm": "此操作将删除该用户消息，以及其后所有 AI 回复和工具调用结果，无法恢复。",
 					"assistantConfirm": "此操作将删除该 AI 回复，无法恢复。",
-					"toolConfirm": "此操作将删除该工具调用结果，并从对应的 AI 消息中移除该工具调用记录，无法恢复。",
 					"toolRestoreWarning": "删除后将无法通过撤回消息恢复这些文件修改。",
 					"confirm": "确认删除"
 				},
@@ -1170,9 +1210,7 @@
 					"title": "撤回消息",
 					"message": "此操作将把消息内容放回输入框，并撤回该消息及当前段中之后的所有消息，无法恢复。",
 					"onlySecondTitle": "确认仅撤回",
-					"onlySecondMessage": "将仅撤回消息，不还原相关修改。此操作无法恢复，确认继续吗？",
 					"restoreSecondTitle": "确认撤回并还原修改",
-					"restoreSecondMessage": "将撤回消息，并还原相关修改。此操作无法恢复，确认继续吗？",
 					"restoreConfirm": "撤回并还原修改",
 					"onlyConfirm": "仅撤回"
 				}
@@ -1180,7 +1218,6 @@
 			"mcp": {
 				"button": "MCP 服务",
 				"title": "本会话的 MCP 服务",
-				"empty": "尚未配置 MCP 服务",
 				"toolCount": "{{count}} 个工具",
 				"notConnected": "未连接"
 			}
@@ -1193,14 +1230,13 @@
 			"noModel": "发送前请先选择模型",
 			"mentionFailed": "无法添加引用的笔记。",
 			"unsupportedAttachmentType": "暂不支持该文件类型：{{name}}",
-			"unknownTool": "未知工具：{{name}}",
 			"toolFieldRequired": "{{field}} 为必填项",
 			"toolFieldTooLong": "{{field}} 过长",
 			"fileNotFound": "未找到文件：{{path}}",
-			"notFile": "该路径不是文件：{{path}}",
 			"fileNotRead": "编辑失败，请至少先读取一次 {{path}} 再编辑。",
 			"sessionNotFound": "目标会话已不存在",
 			"corruptSessionFile": "会话文件已损坏，已跳过加载：{{path}}",
+			"unsupportedSessionSchemaVersion": "会话文件由更高版本插件创建，当前版本无法打开：{{path}}",
 			"agentNotDispatchable": "该 Agent 类型不可派发：{{agentType}}",
 			"taskSessionUnavailable": "任务对应的会话或模型配置已不可用",
 			"contextCompressionFailed": "上下文压缩未返回摘要"
@@ -1221,7 +1257,6 @@
 			"filtered": "筛选后 {{ count }} 项"
 		},
 		"labels": {
-			"execute": "执行",
 			"action": "操作",
 			"localPath": "本地路径",
 			"remotePath": "远程路径"
@@ -1249,6 +1284,10 @@
 	"apps": {
 		"openApp": "打开 App",
 		"modify": "继续修改",
+		"permissions": "权限",
+		"noAutoApprovedPermissions": "暂无已自动同意的权限",
+		"revokePermission": "撤销",
+		"clearPermissions": "全部撤销",
 		"pin": "固定到 ribbon",
 		"unpin": "取消 ribbon 固定",
 		"createApp": "创建 App",
@@ -1288,5 +1327,86 @@
 		"close": "关闭",
 		"view": "查看详情",
 		"summary": "{{count}} 个路径扫描失败，本次已跳过，两端对应内容均保持不变。"
+	},
+	"conflictResolver": {
+		"title": "冲突解决",
+		"openCommand": "打开冲突解决",
+		"openAction": "解决冲突",
+		"openMenuAction": "解决冲突",
+		"syncNotice": "同步过程中生成了 {{count}} 个冲突副本。",
+		"syncNoticeAction": "立即处理",
+		"empty": "暂无冲突",
+		"selectConflict": "选择一个冲突文件",
+		"refresh": "刷新",
+		"openList": "冲突列表",
+		"openFile": "打开文件",
+		"badges": {
+			"copies": "{{count}} 副本",
+			"copy": "1 副本",
+			"markers": "冲突标记",
+			"orphan": "孤立副本",
+			"image": "图片",
+			"binary": "二进制"
+		},
+		"copyTab": "#{{index}} · {{label}}",
+		"progress": "{{resolved}} / {{total}}",
+		"prevHunk": "上一处冲突",
+		"nextHunk": "下一处冲突",
+		"save": "保存",
+		"keepCurrent": "保留当前",
+		"keepCopy": "保留副本",
+		"acceptAllCurrent": "全部采用当前",
+		"acceptAllIncoming": "全部采用传入",
+		"currentLabel": "当前版本",
+		"copyLabel": "冲突副本",
+		"incomingLabel": "传入版本",
+		"baseLabel": "原始基准",
+		"emptySide": "（空）",
+		"blankLines": "（{{count}} 行空行）",
+		"removedHunk": "（已移除）",
+		"showUnchanged": "展开 {{count}} 行未修改内容",
+		"hideUnchanged": "收起",
+		"bothLeftFirst": "当前 + 副本",
+		"bothRightFirst": "副本 + 当前",
+		"bothCurrentIncoming": "当前 + 传入",
+		"bothIncomingCurrent": "传入 + 当前",
+		"useThis": "采用这个",
+		"dropBoth": "都不保留",
+		"resizeSidebar": "调整冲突列表宽度",
+		"edit": "编辑",
+		"showReference": "查看双方内容",
+		"hideReference": "收起双方内容",
+		"revert": "还原",
+		"change": "修改",
+		"choiceTags": {
+			"left": "当前",
+			"rightCopy": "副本",
+			"rightIncoming": "传入",
+			"both": "保留双方",
+			"base": "原始基准",
+			"none": "已移除",
+			"custom": "已编辑"
+		},
+		"identicalNotice": "冲突副本与当前文件内容完全一致。",
+		"trashCopy": "将副本移至废纸篓",
+		"restoreOrphan": "恢复为原文件",
+		"trashOrphan": "移至废纸篓",
+		"metaSize": "大小",
+		"metaModified": "修改时间",
+		"metaDimensions": "尺寸",
+		"loading": "加载中…",
+		"loadFailed": "加载冲突失败",
+		"unverifiedCopy": "文件内容与冲突副本名称不匹配。请打开文件手动检查。",
+		"savedNotice": "冲突已解决",
+		"trashedNotice": "冲突副本已移至废纸篓",
+		"restoredNotice": "原文件已恢复",
+		"restoreCollision": "无法恢复：目标路径与 {{path}} 冲突",
+		"externalChangeReloaded": "文件已被外部修改，已重新加载以避免覆盖。"
+	},
+	"migration": {
+		"title": "正在升级本地数据",
+		"settings": "正在更新设置",
+		"sessions": "正在迁移聊天记录",
+		"sync": "正在迁移同步记录"
 	}
 }
