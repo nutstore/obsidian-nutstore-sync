@@ -26,12 +26,16 @@ const pendingAuthorization = z.object({
 	intervalMs: z.number(),
 	expiresAt: z.number(),
 })
+export const monthlyClaimMonthSchema = z
+	.string()
+	.check(z.length(7), z.regex(/^[0-9]{4}-(0[1-9]|1[0-2])$/))
 const gateway = z.object({
 	accessToken: z.optional(z.string()),
 	refreshToken: z.optional(z.string()),
 	accessTokenExpiresAt: z.optional(z.number()),
 	refreshTokenExpiresAt: z.optional(z.number()),
 	pendingAuthorization: z.optional(pendingAuthorization),
+	lastClaimedMonth: z.catch(z.optional(monthlyClaimMonthSchema), undefined),
 })
 export const aiSettingsSchema = z.object({
 	providers: aiProviderConfigsSchema,

@@ -1,7 +1,10 @@
 import createId from '~/utils/create-id'
-import { ButtonComponent, Modal, setIcon } from 'obsidian'
+import { LlmGatewayRequestError } from '@nutstore/sso-js'
+import { uniqBy } from 'es-toolkit'
+import { ButtonComponent, Modal, Notice, setIcon } from 'obsidian'
 import { listModels } from '~/ai/catalog/config'
 import type { AIModelModality } from '~/migrations/versioned-types'
+import type { MonthlyClaimHint } from '~/services/nutstore-llm-gateway-credits'
 import type {
 	NutstoreLlmGatewayCreditPackage,
 	NutstoreLlmGatewayUsage,
@@ -120,6 +123,10 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	private models: RefreshState<{ diff: ModelListDiff; updatedAt: number }> = {
 		status: 'idle',
 	}
+	private claim:
+		{ status: 'idle' | 'loading' } | { status: 'error'; message: string } = {
+		status: 'idle',
+	}
 	private active = false
 
 	constructor(
@@ -141,7 +148,11 @@ export default class NutstoreLlmGatewayModal extends Modal {
 	}
 
 	private get isBusy() {
-		return this.usage.status === 'loading' || this.models.status === 'loading'
+		return (
+			this.usage.status === 'loading' ||
+			this.models.status === 'loading' ||
+			this.claim.status === 'loading'
+		)
 	}
 
 	private getCurrentModels(): ModelSummary[] {
@@ -211,6 +222,67 @@ export default class NutstoreLlmGatewayModal extends Modal {
 						? error.message
 						: i18n.t('settings.ai.nutstoreLlmGateway.usage.loadFailed'),
 			}
+		}
+		this.render()
+	}
+
+	private async claimMonthlyCredit(
+		claim: Extract<MonthlyClaimHint, { status: 'not_claimed' }>,
+	) {
+		if (this.isBusy || this.usage.status !== 'success') return
+		const { value } = this.usage.latest
+		this.claim = { status: 'loading' }
+		this.render()
+		try {
+			const { receipt, available_credit } =
+				await this.gateway.claimMonthlyCredit(claim)
+			this.claim = { status: 'idle' }
+			this.usage = {
+				status: 'success',
+				latest: {
+					value: {
+						...value,
+						available_credit,
+						monthly_claim: {
+							status: 'claimed',
+							claim_month: receipt.claim_month,
+						},
+					},
+					updatedAt: Date.now(),
+				},
+			}
+			new Notice(
+				i18n.t(
+					receipt.debt_repaid_credit > 0
+						? 'settings.ai.nutstoreLlmGateway.usage.claimedWithDebt'
+						: 'settings.ai.nutstoreLlmGateway.usage.claimed',
+					{
+						credited: formatNumber(receipt.credited_credit),
+						repaid: formatNumber(receipt.debt_repaid_credit),
+					},
+				),
+			)
+			if (this.active) await this.loadUsage()
+		} catch (error) {
+			if (this.moduleScope.signal.aborted) return
+			const status =
+				error instanceof LlmGatewayRequestError ? error.status : undefined
+			const expired =
+				error instanceof LlmGatewayRequestError &&
+				error.code === 'claim_month_expired'
+			this.claim = {
+				status: 'error',
+				message: i18n.t(
+					expired
+						? 'settings.ai.nutstoreLlmGateway.errors.claimMonthExpired'
+						: status === 401
+							? 'settings.ai.nutstoreLlmGateway.errors.claimReauthorize'
+							: status === 403 || status === 503
+								? 'settings.ai.nutstoreLlmGateway.errors.claimUnavailable'
+								: 'settings.ai.nutstoreLlmGateway.errors.claimFailed',
+				),
+			}
+			if (expired && this.active) await this.loadUsage()
 		}
 		this.render()
 	}
@@ -594,6 +666,13 @@ export default class NutstoreLlmGatewayModal extends Modal {
 				})
 				.setAttribute('role', 'alert')
 		}
+		if (this.claim.status === 'error') {
+			parent.createDiv({
+				cls: ':uno: text-[var(--text-error)] text-size-[var(--font-ui-small)]',
+				text: this.claim.message,
+				attr: { role: 'alert' },
+			})
+		}
 		if (!usage && this.usage.status === 'loading') {
 			parent.createDiv({
 				cls: ':uno: p-4 text-[var(--text-muted)] text-center',
@@ -602,10 +681,40 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		}
 		if (!usage) return
 
+		const claim = usage.monthly_claim
+		if (claim?.status === 'not_claimed' && this.usage.status === 'success') {
+			const row = parent.createDiv({
+				cls: ':uno: flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 rounded-[var(--radius-m)] bg-[var(--background-secondary)]',
+			})
+			row.createSpan({
+				text:
+					claim.claimable_credit === null
+						? i18n.t('settings.ai.nutstoreLlmGateway.usage.claimPossible')
+						: i18n.t('settings.ai.nutstoreLlmGateway.usage.claimEstimate', {
+								credit: formatNumber(claim.claimable_credit),
+							}),
+			})
+			new ButtonComponent(row)
+				.setButtonText(
+					i18n.t(
+						this.claim.status === 'loading'
+							? 'settings.ai.nutstoreLlmGateway.usage.claiming'
+							: 'settings.ai.nutstoreLlmGateway.usage.claim',
+					),
+				)
+				.setDisabled(this.isBusy)
+				.onClick(() => void this.claimMonthlyCredit(claim))
+		}
+
 		const creditUsage = usage.credit_usage
-		const grantPackages = creditUsage?.grant_packages?.filter(
-			(creditPackage) => creditPackage.status === 'active',
-		)
+		const bonusPackages = uniqBy(
+			[
+				...(creditUsage?.bonus_packages ?? []),
+				...(creditUsage?.grant_packages ?? []),
+			],
+			(creditPackage) => creditPackage.package_id,
+		).filter((creditPackage) => creditPackage.status === 'active')
+		const legacyMonthlyPackage = claim ? undefined : creditUsage?.monthly
 		const topupPackages = creditUsage?.topup_packages?.filter(
 			(creditPackage) => creditPackage.status === 'active',
 		)
@@ -613,8 +722,8 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		const hasUsage =
 			hasAvailableCredit ||
 			!!usage.unbilled_requests ||
-			!!creditUsage?.monthly ||
-			(grantPackages?.length ?? 0) > 0 ||
+			!!legacyMonthlyPackage ||
+			bonusPackages.length > 0 ||
 			(topupPackages?.length ?? 0) > 0
 		if (!hasUsage) {
 			parent.createDiv({
@@ -650,16 +759,16 @@ export default class NutstoreLlmGatewayModal extends Modal {
 			)
 			this.renderWindow(section, usage.unbilled_requests)
 		}
-		if (creditUsage?.monthly) {
+		if (legacyMonthlyPackage) {
 			const section = this.createSection(
 				details,
 				i18n.t('settings.ai.nutstoreLlmGateway.usage.monthly'),
 			)
-			this.renderCreditPackage(section, creditUsage.monthly)
+			this.renderCreditPackage(section, legacyMonthlyPackage)
 		}
 		this.renderCreditPackages(
 			details,
-			grantPackages,
+			bonusPackages,
 			'settings.ai.nutstoreLlmGateway.usage.grant',
 		)
 		this.renderCreditPackages(
@@ -738,30 +847,36 @@ export default class NutstoreLlmGatewayModal extends Modal {
 		parent: HTMLElement,
 		creditPackage: NutstoreLlmGatewayCreditPackage,
 	) {
-		const usedPercent = usedPercentage(
-			creditPackage.remaining_percentage,
-			creditPackage.total_credit,
-		)
+		const used = creditPackage.used_credit
+		const usedPercent =
+			used === null
+				? undefined
+				: usedPercentage(
+						creditPackage.remaining_percentage,
+						creditPackage.total_credit,
+					)
 		const card = parent.createDiv({
 			cls: ':uno: nutstore-llm-usage__card flex flex-col gap-1.5 pt-0.5 pb-1.5',
 		})
-		this.renderProgress(card, usedPercent)
+		if (usedPercent !== undefined) this.renderProgress(card, usedPercent)
 		const metrics = card.createDiv({
 			cls: ':uno: flex flex-wrap items-center justify-between gap-3',
 		})
 		metrics.createDiv({
 			cls: ':uno: text-size-[var(--font-ui-small)] font-medium',
 			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.creditAmount', {
-				used: formatNumber(creditPackage.used_credit),
+				used: used === null ? '—' : formatNumber(used),
 				total: formatNumber(creditPackage.total_credit),
 			}),
 		})
-		metrics.createDiv({
-			cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
-			text: i18n.t('settings.ai.nutstoreLlmGateway.usage.usedPercent', {
-				percent: usedPercent,
-			}),
-		})
+		if (usedPercent !== undefined) {
+			metrics.createDiv({
+				cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)]',
+				text: i18n.t('settings.ai.nutstoreLlmGateway.usage.usedPercent', {
+					percent: usedPercent,
+				}),
+			})
+		}
 		if (creditPackage.expires_at) {
 			card.createDiv({
 				cls: ':uno: text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.35]',

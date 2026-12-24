@@ -183,6 +183,12 @@
 					"updatedAt": "更新于 {{time}}",
 					"availableCredit": "当前可用积分",
 					"recharge": "充值积分",
+					"claimPossible": "本月可能有积分可领取",
+					"claimEstimate": "预计可领取 {{credit}} 积分",
+					"claim": "领取月度积分",
+					"claiming": "领取中…",
+					"claimed": "领取成功，到账 {{credited}} 积分",
+					"claimedWithDebt": "领取成功，到账 {{credited}} 积分，抵扣欠费 {{repaid}} 积分",
 					"requestLimit": "请求限额",
 					"monthly": "月度积分",
 					"grant": "赠送积分",
@@ -201,6 +207,10 @@
 					"modelsFailed": "获取坚果云 AI 模型失败：{{status}}",
 					"emptyModels": "坚果云 AI 没有返回可用模型",
 					"usageFailed": "获取坚果云 AI 额度失败：{{status}}",
+					"claimFailed": "月度积分领取失败，请稍后重试",
+					"claimUnavailable": "暂时无法领取月度积分",
+					"claimReauthorize": "请重新授权坚果云 AI 后再领取",
+					"claimMonthExpired": "原领取月份已结束，已尝试刷新领取状态",
 					"refreshFailed": "刷新坚果云 AI 模型失败"
 				}
 			},

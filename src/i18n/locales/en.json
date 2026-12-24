@@ -334,6 +334,12 @@
 					"updatedAt": "Updated {{time}}",
 					"availableCredit": "Credits available now",
 					"recharge": "Buy credits",
+					"claimPossible": "Monthly credits may be available",
+					"claimEstimate": "Estimated reward: {{credit}} credits",
+					"claim": "Claim monthly credits",
+					"claiming": "Claiming…",
+					"claimed": "Claimed {{credited}} credits",
+					"claimedWithDebt": "Claimed {{credited}} credits and applied {{repaid}} to outstanding charges",
 					"requestLimit": "Request limit",
 					"monthly": "Monthly credits",
 					"grant": "Granted credits",
@@ -352,6 +358,10 @@
 					"modelsFailed": "Failed to fetch Nutstore AI models: {{status}}",
 					"emptyModels": "Nutstore AI did not return any available models",
 					"usageFailed": "Failed to fetch Nutstore AI quota: {{status}}",
+					"claimFailed": "Could not claim monthly credits. Try again later.",
+					"claimUnavailable": "Monthly credits are temporarily unavailable",
+					"claimReauthorize": "Reauthorize Nutstore AI to claim monthly credits",
+					"claimMonthExpired": "That claim month has ended. Check the updated claim status.",
 					"refreshFailed": "Failed to refresh Nutstore AI models"
 				}
 			},
