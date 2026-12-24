@@ -1,9 +1,10 @@
 import { Notice } from 'obsidian'
 import { IN_DEV } from '~/consts'
 import { emitGcProgress } from '~/events/gc-progress'
-import { onStopGc } from '~/events/gc-stop'
 import i18n from '~/i18n'
-import { blobKV, syncRecordKV } from '~/storage/kv'
+import { SyncLocalState } from '~/sync/local-state'
+import { guardVault } from '~/modules/guard-io'
+import { isAbortError } from '~/utils/abort'
 import { AsyncMutex } from '~/utils/async-lock'
 import logger from '~/utils/logger'
 import { BaseService } from './service.interface'
@@ -20,8 +21,7 @@ export type GcRunResult =
 	  }
 
 export default class GcService extends BaseService {
-	private lock = new AsyncMutex()
-	private stopRequested = false
+	private readonly lock = new AsyncMutex()
 
 	constructor(private plugin: NutstorePlugin) {
 		super()
@@ -32,10 +32,15 @@ export default class GcService extends BaseService {
 	}
 
 	async waitUntilIdle(): Promise<void> {
-		if (!this.lock.isLocked()) {
-			return
-		}
 		await this.lock.waitForUnlock()
+	}
+
+	async runCacheMaintenance<T>(maintain: () => Promise<T>): Promise<T> {
+		if (this.lock.isLocked())
+			throw new Error(i18n.t('settings.cache.gcBlockedByGc'))
+		if (this.plugin.sync.executor.isRunning())
+			throw new Error(i18n.t('settings.cache.gcBlockedBySync'))
+		return this.lock.runExclusive(maintain)
 	}
 
 	async runBlobGc(): Promise<GcRunResult> {
@@ -57,26 +62,28 @@ export default class GcService extends BaseService {
 		}
 
 		const release = await this.lock.acquire()
-		this.stopRequested = false
-		const stopSub = onStopGc().subscribe(() => {
-			this.stopRequested = true
-		})
+		// A sync owns the executor until GC releases the lock. This also
+		// covers a sync requested while acquire() was still resolving.
+		const shouldStop = () =>
+			scope.signal.aborted || this.plugin.sync.executor.isRunning()
 		try {
+			if (shouldStop()) return { ok: false, reason: 'cancelled' }
 			const start = window.performance?.now?.() ?? Date.now()
-			let stoppedEarly = false
-			const deletedCount = await collectBlobGarbage(emitGcProgress, () => {
-				if (this.stopRequested || scope.signal.aborted) {
-					stoppedEarly = true
-					return true
-				}
-				return false
-			})
+			const storage = await scope.wait(
+				SyncLocalState.forPlugin(
+					this.plugin,
+					guardVault(this.plugin.app.vault, scope.check, scope.track),
+				),
+			)
+			const deletedCount = await scope.wait(
+				storage.collectBases(emitGcProgress, shouldStop),
+			)
 			const durationMs = (window.performance?.now?.() ?? Date.now()) - start
 			logger.debug('Blob GC completed', {
 				deletedCount,
 				durationMs: Number(durationMs.toFixed(2)),
 			})
-			if (stoppedEarly) {
+			if (shouldStop()) {
 				return {
 					ok: false,
 					reason: 'cancelled',
@@ -86,43 +93,16 @@ export default class GcService extends BaseService {
 				ok: true,
 				deletedCount,
 			}
+		} catch (error) {
+			if (scope.signal.aborted || isAbortError(error)) {
+				return {
+					ok: false,
+					reason: 'cancelled',
+				}
+			}
+			throw error
 		} finally {
-			this.stopRequested = false
-			stopSub.unsubscribe()
 			release()
 		}
 	}
-}
-
-export async function collectBlobGarbage(
-	onProgress?: (current: number, total: number) => void,
-	shouldStop?: () => boolean,
-): Promise<number> {
-	const usedKeys = new Set<string>()
-	const namespaceKeys = await syncRecordKV.keys()
-	for (const ns of namespaceKeys) {
-		const recordMap = await syncRecordKV.get(ns)
-		if (!recordMap) continue
-		for (const record of recordMap.values()) {
-			if (record.base?.key) {
-				usedKeys.add(record.base.key)
-			}
-		}
-	}
-
-	const allBlobKeys = await blobKV.keys()
-	const total = allBlobKeys.length
-	let deletedCount = 0
-	for (let i = 0; i < allBlobKeys.length; i++) {
-		if (shouldStop?.()) {
-			break
-		}
-		const key = allBlobKeys[i]
-		if (!usedKeys.has(key)) {
-			await blobKV.unset(key)
-			deletedCount++
-		}
-		onProgress?.(i + 1, total)
-	}
-	return deletedCount
 }

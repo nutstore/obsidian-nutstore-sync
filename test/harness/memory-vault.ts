@@ -1,5 +1,13 @@
-import type { DataAdapter, FileManager, Stat, Vault } from 'obsidian'
+import type {
+	DataAdapter,
+	FileManager,
+	SecretStorage,
+	Stat,
+	Vault,
+} from 'obsidian'
 import { normalizePath, TAbstractFile, TFile, TFolder } from 'obsidian'
+import { toArrayBuffer } from '~/utils/uint8array-to-arraybuffer'
+import { asSecretStorage, MemorySecretStorage } from './memory-secret-storage'
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder('utf-8')
@@ -47,12 +55,6 @@ const toBytes = (data: string | ArrayBuffer | Uint8Array): Uint8Array =>
 			? new Uint8Array(data)
 			: new Uint8Array(data.slice(0))
 
-const toArrayBuffer = (bytes: Uint8Array): ArrayBuffer => {
-	const copy = new ArrayBuffer(bytes.byteLength)
-	new Uint8Array(copy).set(bytes)
-	return copy
-}
-
 const normalizeRel = (input: string): string => {
 	const norm = normalizePath(input)
 	return norm === '/' ? '' : norm
@@ -72,6 +74,32 @@ function isHidden(rel: string, configDir: string): boolean {
 		.some((s) => s !== '.' && s !== '..' && s.startsWith('.'))
 }
 
+const RESOURCE_HOST = 'memory-vault'
+let nextResourceId = 0
+const resourceVaults = new Map<string, WeakRef<MemoryVault>>()
+const resourceVaultGc = new FinalizationRegistry<string>((id) =>
+	resourceVaults.delete(id),
+)
+
+export function fetchMemoryVaultResource(
+	input: Parameters<typeof fetch>[0],
+	init?: RequestInit,
+) {
+	const value =
+		input instanceof URL
+			? input.href
+			: typeof input === 'string'
+				? input
+				: input.url
+	if (!value.startsWith(`app://${RESOURCE_HOST}/`)) return undefined
+	const [, id, encodedPath] = new URL(value).pathname.split('/')
+	const vault = resourceVaults.get(id)?.deref()
+	if (!vault) throw new Error('Memory Vault resource unavailable')
+	return Promise.resolve(
+		vault.openResource(decodeURIComponent(encodedPath), init),
+	)
+}
+
 /**
  * In-memory Obsidian `Vault` + `DataAdapter` + `FileManager` shared across
  * unit tests, benchmarks, and deterministic simulation tests.
@@ -83,11 +111,23 @@ export class MemoryVault {
 	readonly mtimeResolutionMs: number
 	readonly nodes = new Map<string, StoredNode>()
 	readonly mutations: VaultMutation[] = []
+	readonly resourceReads: { path: string; range: string | null }[] = []
+	onResourceChunk?: (path: string, offset: number) => void
+	resourceChunkSize = 64 * 1024
+	ignoreResourceRange = false
+	private readonly resourceId = String(++nextResourceId)
 	readonly faults: MemoryVaultFaults = {}
 	readonly adapter: DataAdapter
 	readonly vault: Vault
 	readonly fileManager: FileManager
-	readonly app: { vault: Vault; fileManager: FileManager }
+	readonly secrets = new MemorySecretStorage()
+	readonly secretStorage: SecretStorage
+	readonly app: {
+		appId: string
+		vault: Vault
+		fileManager: FileManager
+		secretStorage: SecretStorage
+	}
 
 	constructor(options?: {
 		name?: string
@@ -102,7 +142,46 @@ export class MemoryVault {
 		this.adapter = this.buildAdapter()
 		this.vault = this.buildVault()
 		this.fileManager = this.buildFileManager()
-		this.app = { vault: this.vault, fileManager: this.fileManager }
+		resourceVaults.set(this.resourceId, new WeakRef(this))
+		resourceVaultGc.register(this, this.resourceId)
+		this.secretStorage = asSecretStorage(this.secrets)
+		this.app = {
+			appId: 'memory-vault',
+			vault: this.vault,
+			fileManager: this.fileManager,
+			secretStorage: this.secretStorage,
+		}
+	}
+
+	openResource(path: string, init?: RequestInit) {
+		const rel = normalizeRel(path)
+		const node = this.nodes.get(rel)
+		const range = new Headers(init?.headers).get('range')
+		this.resourceReads.push({ path: rel, range })
+		if (node?.kind !== 'file') return new Response(null, { status: 404 })
+		const bytes = node.bytes
+		const query =
+			!this.ignoreResourceRange && /^bytes=(\d+)-(\d+)$/.exec(range ?? '')
+		let offset = query ? Number(query[1]) : 0
+		const end = query ? Number(query[2]) + 1 : bytes.length
+		return new Response(
+			new ReadableStream<Uint8Array>({
+				pull: (controller) => {
+					this.onResourceChunk?.(rel, offset)
+					if (init?.signal?.aborted) return controller.error(init.signal.reason)
+					if (offset >= end) return controller.close()
+					const next = Math.min(end, offset + this.resourceChunkSize)
+					controller.enqueue(bytes.subarray(offset, next))
+					offset = next
+				},
+			}),
+			{
+				status: query ? 206 : 200,
+				headers: query
+					? { 'Content-Range': `bytes ${query[1]}-${query[2]}/${bytes.length}` }
+					: {},
+			},
+		)
 	}
 
 	private timestamp(): number {
@@ -447,7 +526,7 @@ export class MemoryVault {
 				return true
 			},
 			getResourcePath: (path: string) =>
-				`app://local/${encodeURIComponent(normalizeRel(path))}`,
+				`app://${RESOURCE_HOST}/${this.resourceId}/${encodeURIComponent(normalizeRel(path))}`,
 		}
 		return adapter as DataAdapter
 	}
@@ -534,6 +613,7 @@ export class MemoryVault {
 		return {
 			trashFile: async (file: TAbstractFile) => {
 				await this.adapter.trashLocal(file.path)
+				return true
 			},
 		} as FileManager
 	}

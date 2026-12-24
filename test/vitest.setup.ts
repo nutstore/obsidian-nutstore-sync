@@ -2,6 +2,11 @@ import 'fake-indexeddb/auto'
 import { webcrypto } from 'node:crypto'
 import { LogLevels } from 'consola'
 import logger from '~/utils/logger'
+import { fetchMemoryVaultResource } from './harness/memory-vault'
+
+const runtimeFetch = globalThis.fetch
+globalThis.fetch = (input, init) =>
+	fetchMemoryVaultResource(input, init) ?? runtimeFetch(input, init)
 
 if (!globalThis.crypto) {
 	globalThis.crypto = webcrypto as Crypto
@@ -18,6 +23,7 @@ if (!globalThis.crypto) {
  * `vi.useFakeTimers()`.
  */
 if (typeof window === 'undefined') {
+	const localStorage = new Map<string, string>()
 	const minimalDocument = {
 		addEventListener: () => {},
 		removeEventListener: () => {},
@@ -43,6 +49,10 @@ if (typeof window === 'undefined') {
 		addEventListener: () => {},
 		removeEventListener: () => {},
 		location: { href: 'app://obsidian.md/', protocol: 'app:' },
+		localStorage: {
+			getItem: (key: string) => localStorage.get(key) ?? null,
+			setItem: (key: string, value: string) => localStorage.set(key, value),
+		},
 		navigator: { userAgent: 'ObsidianTestNode' },
 		get fetch() {
 			return globalThis.fetch
