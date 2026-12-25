@@ -73,6 +73,11 @@ export interface SyncDecisionInput {
 	remoteStats: FsWalkResult[]
 	syncRecords: Map<string, SyncRecordItem>
 	remoteBaseDir: string
+	compareRemoteContent: (
+		path: string,
+		etag: string,
+		base: ArrayBuffer,
+	) => Promise<boolean>
 	getBaseContent: (key: string) => Promise<ArrayBuffer | null>
 	compareFileContent: (
 		filePath: string,

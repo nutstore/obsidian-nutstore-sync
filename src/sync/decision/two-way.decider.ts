@@ -1,3 +1,4 @@
+import type { FileStatModel } from '~/migrations/versioned-types'
 import PullTask from '../tasks/pull.task'
 import PushTask from '../tasks/push.task'
 
@@ -82,6 +83,21 @@ export async function twoWayDecider(
 	const removedMoveCandidates: RemovedRemoteFileCandidate[] = []
 	const addedMoveCandidates: AddedLocalFileCandidate[] = []
 
+	// A parent DELETE must also preserve every unverified descendant.
+	const verifiedLegacyPaths = new Set<string>()
+	// Folder checks reuse the file decision without repeating any downloads.
+	function canRemoveRemoteFile(
+		current: FileStatModel,
+		recorded: FileStatModel,
+	) {
+		return (
+			!!current.etag &&
+			(recorded.etag
+				? current.etag === recorded.etag
+				: verifiedLegacyPaths.has(current.path))
+		)
+	}
+
 	for (const { path: p, local, remote, options, record } of files()) {
 		if (skipOversized(options, local, remote)) continue
 
@@ -94,12 +110,20 @@ export async function twoWayDecider(
 					remote,
 					record,
 				)
+				// Avoid a GET per untouched 1.6.2 file on upgrade. This can miss
+				// same-size edits within one timestamp tick, so retain the old
+				// record and let conflict resolution compare bytes before a push.
 				if (!localChanged && !remoteChanged) continue
 				if (!localChanged) {
 					pull(options, remote)
 					continue
 				}
-				if (!remoteChanged) {
+				if (
+					!remoteChanged &&
+					!record.remote.isDir &&
+					record.remote.etag &&
+					remote.etag
+				) {
 					tasks.push(taskFactory.createPushTask(options))
 					continue
 				}
@@ -121,7 +145,27 @@ export async function twoWayDecider(
 		}
 
 		if (remote) {
-			if (record && !hasRemoteFileChanged(remote, record.remote)) {
+			// Only pay for legacy verification when deletion or MOVE is possible.
+			// Pull restores the old path if the base is absent or bytes differ.
+			// On mismatch we download again rather than retain entire files
+			// in the task queue until execution (especially on mobile).
+			if (
+				record &&
+				!record.remote.isDir &&
+				!record.remote.etag &&
+				remote.etag &&
+				record.base?.key &&
+				!hasRemoteFileChanged(remote, record.remote)
+			) {
+				const base = await input.getBaseContent(record.base.key)
+				if (base && (await input.compareRemoteContent(p, remote.etag, base)))
+					verifiedLegacyPaths.add(p)
+			}
+			if (
+				record &&
+				!record.remote.isDir &&
+				canRemoveRemoteFile(remote, record.remote)
+			) {
 				if (releasePath(p, settings.configDir))
 					tasks.push(taskFactory.createRemoveRemoteTask(options))
 				else removedMoveCandidates.push({ path: p, remote, record })
@@ -165,7 +209,13 @@ export async function twoWayDecider(
 				)
 		} else if (
 			!recorded ||
-			hasFolderContentChanged(remote.path, remoteStats, syncRecords, 'remote')
+			hasFolderContentChanged(
+				remote.path,
+				remoteStats,
+				syncRecords,
+				'remote',
+				canRemoveRemoteFile,
+			)
 		) {
 			mkdirLocalTasks.push(taskFactory.createMkdirLocalTask(options))
 		} else if (canRemoveFolder('remote', localPath)) {

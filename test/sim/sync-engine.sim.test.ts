@@ -430,6 +430,58 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		obsidianRuntime.reset()
 	})
 
+	it.each([
+		'delete',
+		'rename',
+		'unchanged',
+		'verified-delete',
+		'verified-rename',
+		'edit',
+	])('guards legacy records during %s', async (action) => {
+		const world = createSyncWorld()
+		const path = 'legacy/file.md'
+		const abs = REMOTE_BASE_DIR + path
+		const time = 1700000000000
+		world.vault.seedFile(path, 'BBBB')
+		world.remote.seedFile(abs, 'BBBB', time)
+		await runSync(world)
+		const records = await world.syncRecord.getRecords()
+		const record = records.get(path)!
+		if (record.remote.isDir) throw new Error('Expected file')
+		delete record.remote.etag
+		await world.syncRecord.setRecords(records)
+		if (!action.startsWith('verified')) world.remote.seedFile(abs, 'CCCC', time)
+		if (action === 'edit') world.vault.seedFile(path, 'local edit')
+		else if (action !== 'unchanged') world.vault.removeDirect('legacy', true)
+		if (action.endsWith('rename')) world.vault.seedFile('new.md', 'BBBB')
+		world.remote.clearOps()
+		expect(await runSync(world)).toMatchObject({
+			completed: true,
+			failedCount: 0,
+		})
+		const gets = world.remote.ops.filter(
+			(op) => op.path === abs && op.op === 'get',
+		)
+		if (action === 'unchanged') {
+			expect(gets).toHaveLength(0)
+			expect((await world.syncRecord.getRecord(path))?.remote).toEqual(
+				record.remote,
+			)
+		} else if (action.startsWith('verified')) {
+			expect(gets).toHaveLength(1)
+			expect(world.remote.nodes.has(abs)).toBe(false)
+			if (action.endsWith('rename'))
+				expect(world.remote.ops.some((op) => op.op === 'move')).toBe(true)
+		} else {
+			expect(gets.length).toBeGreaterThan(0)
+			expect(world.remote.readBytesDirect(abs)).toEqual(encoder.encode('CCCC'))
+			if (action !== 'edit')
+				expect(world.vault.readBytesDirect(path)).toEqual(
+					encoder.encode('CCCC'),
+				)
+		}
+	})
+
 	it.each(
 		[
 			SyncPolicy.TwoWay,

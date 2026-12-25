@@ -226,6 +226,7 @@ describe('P0-2: TwoWay decider orphan record cleanup', () => {
 		remoteStats: stats,
 		syncRecords,
 		remoteBaseDir: '/remote/',
+		compareRemoteContent: async () => false,
 		getBaseContent: async () => null,
 		compareFileContent: async () => false,
 		getLocalContentHash: async () => null,

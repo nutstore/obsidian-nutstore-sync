@@ -1,3 +1,5 @@
+import { readRemoteBinary } from '~/utils/chunked-download'
+import remotePathToAbsolute from '~/utils/remote-path-to-absolute'
 import { Platform } from 'obsidian'
 import { NutstoreFileSystem } from '~/fs/nutstore'
 import { getMaxHashBytes } from '~/model/stat.model'
@@ -179,6 +181,15 @@ export default abstract class BaseSyncDecider {
 				),
 			),
 			remoteBaseDir: this.remoteBaseDir,
+			compareRemoteContent: async (path, etag, base) => {
+				const bytes = await readRemoteBinary(
+					this.webdav,
+					remotePathToAbsolute(this.remoteBaseDir, path),
+					base.byteLength,
+					etag,
+				)
+				return arrayBufferEquals(bytes, base)
+			},
 			getBaseContent,
 			compareFileContent,
 			getLocalContentHash,

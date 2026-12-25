@@ -194,7 +194,12 @@ export default class ConflictResolveTask extends BaseTask {
 		const remoteBuffer =
 			hasKnownFileSize(remote) && remote.size === 0 && !localBuffer.byteLength
 				? localBuffer
-				: await readRemoteBinary(this.webdav, this.remotePath)
+				: await readRemoteBinary(
+						this.webdav,
+						this.remotePath,
+						hasKnownFileSize(remote) ? remote.size : undefined,
+						remote.etag || undefined,
+					)
 		if (hasKnownFileSize(remote) && remoteBuffer.byteLength !== remote.size)
 			return this.failure(i18n.t('sync.error.fileChanged'))
 		if (arrayBufferEquals(localBuffer, remoteBuffer)) {

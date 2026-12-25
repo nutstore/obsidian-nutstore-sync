@@ -1,4 +1,8 @@
-import type { StatModel, SyncRecordModel } from '~/migrations/versioned-types'
+import type {
+	FileStatModel,
+	StatModel,
+	SyncRecordModel,
+} from '~/migrations/versioned-types'
 import { isSub } from '~/utils/is-sub'
 import { hasFileMetadataChanged, hasRemoteFileChanged } from './file-changes'
 
@@ -10,6 +14,11 @@ export function hasFolderContentChanged(
 	stats: readonly StatModel[],
 	syncRecords: Map<string, SyncRecordModel>,
 	side: 'local' | 'remote',
+	canRemoveRemoteFile: (
+		current: FileStatModel,
+		recorded: FileStatModel,
+	) => boolean = (current, recorded) =>
+		!hasRemoteFileChanged(current, recorded),
 ): boolean {
 	for (const sub of stats) {
 		if (!isSub(folderPath, sub.path)) {
@@ -29,7 +38,7 @@ export function hasFolderContentChanged(
 		} else if (side === 'remote') {
 			if (
 				subRecord.remote.isDir ||
-				hasRemoteFileChanged(sub, subRecord.remote)
+				!canRemoveRemoteFile(sub, subRecord.remote)
 			) {
 				return true
 			}
