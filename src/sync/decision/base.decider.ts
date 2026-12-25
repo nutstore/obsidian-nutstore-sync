@@ -80,11 +80,21 @@ export default abstract class BaseSyncDecider {
 			logger: this.sync.logger,
 		}
 
+		const remoteEtags = new Map(
+			remoteStats.map(({ stat }) => [
+				stat.path,
+				stat.isDir ? undefined : (stat.etag ?? null),
+			]),
+		)
 		const taskFactory: TaskFactory = {
 			createPullTask: (options: PullTaskOptions) =>
 				new PullTask({ ...commonTaskOptions, ...options }),
 			createPushTask: (options: TaskOptions) =>
-				new PushTask({ ...commonTaskOptions, ...options }),
+				new PushTask({
+					...commonTaskOptions,
+					...options,
+					expectedRemoteEtag: remoteEtags.get(options.localPath),
+				}),
 			createMoveRemoteTask: (options: MoveRemoteTaskOptionsInput) =>
 				new MoveRemoteTask({ ...commonTaskOptions, ...options }),
 			createConflictResolveTask: (options: ConflictTaskOptions) =>

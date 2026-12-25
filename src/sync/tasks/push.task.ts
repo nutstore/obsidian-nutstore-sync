@@ -1,8 +1,14 @@
 import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
 import i18n from '~/i18n'
-import { BaseTask, toTaskError } from './task.interface'
+import { BaseTask, type BaseTaskOptions, toTaskError } from './task.interface'
 
 export default class PushTask extends BaseTask {
+	constructor(
+		readonly options: BaseTaskOptions & { expectedRemoteEtag?: string | null },
+	) {
+		super(options)
+	}
+
 	async exec() {
 		try {
 			const local = await statVaultItem(this.vault, this.localPath, {
@@ -16,12 +22,7 @@ export default class PushTask extends BaseTask {
 			this.logger.info(
 				`[PushTask] ${this.localPath} → ${this.remotePath} (${content.byteLength} bytes)`,
 			)
-			const res = await this.webdav.putFileContents(this.remotePath, content, {
-				overwrite: true,
-			})
-			if (!res) {
-				throw new Error('Upload failed')
-			}
+			await this.uploadFile(content, this.options.expectedRemoteEtag)
 			return { success: true } as const
 		} catch (e) {
 			this.logger.error(`[PushTask] failed: ${this.localPath}`, e)

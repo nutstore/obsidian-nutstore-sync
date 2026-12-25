@@ -1,3 +1,4 @@
+import { extractHttpStatus } from '~/utils/nutstore-dav-error'
 import { Platform, type Vault } from 'obsidian'
 import { getMaxHashBytes } from '~/model/stat.model'
 import {
@@ -50,6 +51,34 @@ export interface ScopeTarget {
 
 export abstract class BaseTask {
 	constructor(readonly options: BaseTaskOptions) {}
+
+	remoteVersionChanged = false
+
+	protected async uploadFile(
+		bytes: ArrayBuffer,
+		etag: string | null | undefined,
+	) {
+		// Only a planned creation has no prior version. Nutstore ignores If-None-Match.
+		if (etag !== undefined && !etag)
+			throw new Error(i18n.t('sync.error.fileChanged'))
+		try {
+			const uploaded = await this.webdav.putFileContents(
+				this.remotePath,
+				bytes,
+				{
+					overwrite: true,
+					...(etag ? { headers: { 'If-Match': etag } } : {}),
+				},
+			)
+			if (!uploaded) throw new Error('Upload failed')
+		} catch (error) {
+			if (etag && extractHttpStatus(error) === 412) {
+				this.remoteVersionChanged = true
+				this.snapshots.clear()
+			}
+			throw error
+		}
+	}
 
 	/** Keep metadata and digest of the bytes transferred, never a later editor revision. */
 	readonly snapshots = new Map<

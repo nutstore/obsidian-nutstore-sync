@@ -162,6 +162,7 @@ export class MemoryWebDAV {
 	maxDeltaPageSize?: number
 	forceDeltaResetOnNextCall = false
 	injectStalledCursorOnNextCall = false
+	onBeforePut?: (path: string) => void
 	onAfterOp?: (op: WebDAVOp) => void
 	private revision = 0
 	private readonly deltaLog: DeltaLogEntry[] = []
@@ -538,7 +539,8 @@ export class MemoryWebDAV {
 					? decoder.decode(node.bytes)
 					: toArrayBuffer(node.bytes)
 			},
-			putFileContents: async (filename: string, data) => {
+			putFileContents: async (filename: string, data, options) => {
+				this.onBeforePut?.(normalizeRemote(filename))
 				const abs = normalizeRemote(filename)
 				this.record({ op: 'put', path: abs, mutating: true })
 				const parent = normalizeRemote(dirname(abs))
@@ -546,6 +548,15 @@ export class MemoryWebDAV {
 					throw httpError(409, `Parent directory missing: ${parent}`)
 				}
 				const existing = this.nodes.get(abs)
+				const ifMatch = getHeader(options?.headers, 'if-match')
+				if (ifMatch) {
+					if (!existing) {
+						throw httpError(409, notFoundXml())
+					}
+					if (existing.kind === 'file' && ifMatch !== existing.etag) {
+						throw httpError(412, preconditionFailedXml())
+					}
+				}
 				// Live Nutstore ignores `If-None-Match: *` (sent by `overwrite: false`), overwriting with 204.
 				if (existing?.kind === 'dir') {
 					throw httpError(409, `Cannot overwrite directory with file: ${abs}`)

@@ -937,6 +937,38 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		expect(await world.syncRecord.getRecords()).toEqual(records)
 	})
 
+	it.each([false, true])(
+		'replans after a concurrent PUT (merge=%s)',
+		async (merge) => {
+			const world = createSyncWorld()
+			const path = 'race.md'
+			const absolute = REMOTE_BASE_DIR + path
+			const note = (x: number, y: number) =>
+				'x=' + x + '\nunchanged\ny=' + y + '\n'
+			world.vault.seedFile(path, note(0, 0))
+			expect((await runSync(world)).completed).toBe(true)
+			world.clock.advance(2000)
+			world.vault.seedFile(path, note(1, 0))
+			if (merge) world.remote.seedFile(absolute, note(0, 1))
+			let raced = false
+			world.remote.onBeforePut = (target) => {
+				if (target !== absolute || raced) return
+				raced = true
+				world.clock.advance(2000)
+				world.remote.seedFile(absolute, note(0, 2))
+			}
+			const result = await runSync(world)
+			expect(raced).toBe(true)
+			expect(result.completed).toBe(true)
+			expect(decoder.decode(world.remote.readBytesDirect(absolute))).toBe(
+				note(1, 2),
+			)
+			expect(world.files().get(path)).toEqual(
+				world.remote.readBytesDirect(absolute),
+			)
+		},
+	)
+
 	it('does not rely on a conflict copy that the same plan will delete', async () => {
 		const world = createSyncWorld()
 		const path = '图形🎨/样式🌿.md'

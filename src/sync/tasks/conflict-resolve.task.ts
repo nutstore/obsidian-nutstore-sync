@@ -140,7 +140,7 @@ export default class ConflictResolveTask extends BaseTask {
 			const localBuffer = await readStableLocalBytes(this.vault, local)
 			if (!localBuffer) return this.failure(i18n.t('sync.error.fileChanged'))
 			if (!compareFirst && strategy === ConflictStrategy.LocalPriority)
-				return await this.upload(localBuffer, local)
+				return await this.upload(localBuffer, remote, local)
 			const result = await this.resolve(local, remote, localBuffer)
 			if (this.skipReason && remote.etag) cache.set(key, version)
 			return result
@@ -160,13 +160,12 @@ export default class ConflictResolveTask extends BaseTask {
 
 	private async upload(
 		data: ArrayBuffer,
+		remote: Extract<StatModel, { isDir: false }>,
 		local: Extract<StatModel, { isDir: false }>,
 	): Promise<TaskResult> {
 		await this.capture(data, local)
-		const uploaded = await this.webdav.putFileContents(this.remotePath, data, {
-			overwrite: true,
-		})
-		return uploaded ? { success: true } : this.failure('Upload failed')
+		await this.uploadFile(data, remote.etag ?? null)
+		return { success: true }
 	}
 
 	private async execServerPriority(
@@ -208,7 +207,7 @@ export default class ConflictResolveTask extends BaseTask {
 		)
 			return this.defer(strategy)
 		if (strategy === ConflictStrategy.LocalPriority)
-			return this.upload(localBuffer, local)
+			return this.upload(localBuffer, remote, local)
 		const write = async (
 			bytes: ArrayBuffer,
 			uploaded = false,
@@ -281,11 +280,9 @@ export default class ConflictResolveTask extends BaseTask {
 			: mergeResult.mergedText
 
 		if (mergedText === remoteText) return write(remoteBuffer)
-		if (mergedText === localText) return this.upload(localBuffer, local)
+		if (mergedText === localText) return this.upload(localBuffer, remote, local)
 		const bytes = new TextEncoder().encode(mergedText).buffer
-		const uploaded = await this.webdav.putFileContents(this.remotePath, bytes, {
-			overwrite: true,
-		})
-		return uploaded ? write(bytes, true) : this.failure('Upload failed')
+		await this.uploadFile(bytes, remote.etag ?? null)
+		return write(bytes, true)
 	}
 }

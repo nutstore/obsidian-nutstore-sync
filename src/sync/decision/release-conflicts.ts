@@ -256,7 +256,14 @@ export function releaseTasks(
 		if (!task || (!local && !remote)) continue
 		const { options } = task
 		if (side === 'local') {
-			tasks.push(local ? new PushTask(options) : new RemoveRemoteTask(options))
+			tasks.push(
+				local
+					? new PushTask({
+							...options,
+							expectedRemoteEtag: remote && (remote.etag ?? null),
+						})
+					: new RemoveRemoteTask(options),
+			)
 		} else {
 			tasks.push(
 				remote

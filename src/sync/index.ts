@@ -232,8 +232,9 @@ export class NutstoreSync {
 		// Every run starts here, so each later outcome event closes a started run.
 		emitPreparingSync({ showNotice })
 		try {
+			const retry = { remaining: 2 }
 			for (;;) {
-				const result = await this.runPlan()
+				const result = await this.runPlan(retry)
 				if (result)
 					return { ...result, shouldReloadSettings: this.shouldReloadSettings }
 				this.throwIfCancelled()
@@ -262,7 +263,9 @@ export class NutstoreSync {
 	}
 
 	/** An undefined result means the root appeared and the plan must be rebuilt. */
-	private async runPlan(): Promise<SyncStartResult | undefined> {
+	private async runPlan(retry: {
+		remaining: number
+	}): Promise<SyncStartResult | undefined> {
 		const { mode, syncPolicy } = this.options
 		const showNotice = mode === SyncStartMode.MANUAL_SYNC
 		const settings = this.settings
@@ -759,6 +762,21 @@ export class NutstoreSync {
 				rateLimited = true
 				break
 			}
+		}
+
+		if (
+			retry.remaining > 0 &&
+			!this.isCancelled &&
+			!rateLimited &&
+			allTasksResult.some((result) => !result.success) &&
+			allTasksResult.every(
+				(result, index) =>
+					result.success || optimizedTasks[index].remoteVersionChanged,
+			)
+		) {
+			retry.remaining--
+			await this.localState.traversal.clear()
+			return undefined
 		}
 
 		const failedCount = allTasksResult.filter((r) => !r.success).length
