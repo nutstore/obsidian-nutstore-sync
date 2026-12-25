@@ -9,6 +9,7 @@ import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 export default class PullTask extends BaseTask {
 	constructor(
 		readonly options: BaseTaskOptions & {
+			expectedRemoteEtag: string | null
 			remoteSize?: number
 			mobileAppDownloadFileChunkSize?: string
 		},
@@ -37,6 +38,7 @@ export default class PullTask extends BaseTask {
 				webdav: this.webdav,
 				remotePath: this.remotePath,
 				localPath: this.localPath,
+				expectedRemoteEtag: this.options.expectedRemoteEtag,
 				remoteSize: this.remoteSize,
 				mobileAppDownloadFileChunkSize:
 					this.options.mobileAppDownloadFileChunkSize,

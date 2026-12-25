@@ -88,7 +88,11 @@ export default abstract class BaseSyncDecider {
 		)
 		const taskFactory: TaskFactory = {
 			createPullTask: (options: PullTaskOptions) =>
-				new PullTask({ ...commonTaskOptions, ...options }),
+				new PullTask({
+					...commonTaskOptions,
+					...options,
+					expectedRemoteEtag: remoteEtags.get(options.localPath) ?? null,
+				}),
 			createPushTask: (options: TaskOptions) =>
 				new PushTask({
 					...commonTaskOptions,

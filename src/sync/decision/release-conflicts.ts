@@ -269,6 +269,7 @@ export function releaseTasks(
 				remote
 					? new PullTask({
 							...options,
+							expectedRemoteEtag: remote.etag ?? null,
 							remoteSize: remoteSize(remote),
 							mobileAppDownloadFileChunkSize: chunkSize,
 						})

@@ -369,6 +369,41 @@ describe.each(Object.values(SyncPolicy))(
 )
 
 describe('partial scan safety boundaries', () => {
+	it.each([false, true])(
+		'rejects a same-size replacement during download (mobile=%s)',
+		async (mobile) => {
+			Object.assign(Platform, {
+				isMobileApp: mobile,
+				isMobile: mobile,
+				isDesktopApp: !mobile,
+			})
+			const f = await fixture(SyncPolicy.ReceiveOnly)
+			const path = `${REMOTE_BASE}/${f.healthy}`
+			const original = f.local.readBytesDirect(f.healthy)
+			const baseline = (await f.storage.getRecords()).get(f.healthy)
+			const scan = f.remoteWalk.getMockImplementation()!
+			f.remoteWalk.mockImplementationOnce(async () => {
+				const entries = await scan()
+				f.remote.seedFile(path, 'Changed 更新📘', 3000)
+				return entries
+			})
+			f.remote.onAfterOp = (op) => {
+				if (op.path === path && op.op === (mobile ? 'rangeGet' : 'get'))
+					f.remote.seedFile(path, 'Updated 更新📘', 2000)
+			}
+			await f.run()
+			expect(f.local.readBytesDirect(f.healthy)).toEqual(original)
+			expect((await f.storage.getRecords()).get(f.healthy)).toEqual(baseline)
+			expect(f.remote.readBytesDirect(path)).toEqual(
+				new TextEncoder().encode('Updated 更新📘'),
+			)
+			await f.run()
+			expect(f.local.readBytesDirect(f.healthy)).toEqual(
+				f.remote.readBytesDirect(path),
+			)
+		},
+	)
+
 	it.each(Object.values(SyncPolicy))(
 		'preserves partial scanning and recovery with mobile range downloads in %s',
 		async (policy) => {

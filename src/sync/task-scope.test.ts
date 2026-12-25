@@ -55,7 +55,7 @@ describe.each(['Notes/Section', '笔记/小节', 'Notes 笔记🌱/Section 小�
 					removeRemote,
 					...mergeRemoveRemoteTasks([removeRemote]),
 					new PushTask(base),
-					new PullTask({ ...base, remoteSize: 0 }),
+					new PullTask({ expectedRemoteEtag: 'etag', ...base, remoteSize: 0 }),
 					new ConflictResolveTask({
 						...base,
 						strategy: ConflictStrategy.LocalPriority,

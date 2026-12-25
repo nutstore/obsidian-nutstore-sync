@@ -176,6 +176,7 @@ export default class ConflictResolveTask extends BaseTask {
 			webdav: this.webdav,
 			remotePath: this.remotePath,
 			localPath: this.localPath,
+			expectedRemoteEtag: remote.etag ?? null,
 			remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 			mobileAppDownloadFileChunkSize:
 				this.options.mobileAppDownloadFileChunkSize,

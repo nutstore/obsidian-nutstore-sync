@@ -12,6 +12,7 @@ export interface DownloadRemoteFileOptions {
 	webdav: WebDAVClient
 	remotePath: string
 	localPath: string
+	expectedRemoteEtag: string | null
 	remoteSize?: number
 	mobileAppDownloadFileChunkSize?: string
 	/** Called immediately before replacing the local file. */
@@ -19,6 +20,7 @@ export interface DownloadRemoteFileOptions {
 }
 
 export async function downloadRemoteFile(options: DownloadRemoteFileOptions) {
+	if (!options.expectedRemoteEtag) throw new Error('Missing remote ETag')
 	if (
 		!Platform.isMobileApp ||
 		options.remoteSize === undefined ||
@@ -43,16 +45,26 @@ export async function readRemoteBinary(
 	webdav: WebDAVClient,
 	remotePath: string,
 	remoteSize?: number,
+	expectedRemoteEtag?: string | null,
 ) {
-	const file = (await webdav.getFileContents(remotePath, {
-		format: 'binary',
-		details: false,
-	})) as BufferLike
-	const arrayBuffer = bufferLikeToArrayBuffer(file)
+	const response = await webdav.customRequest(remotePath, { method: 'GET' })
+	if (response.status !== 200)
+		throw new Error(`Download failed with status ${response.status}`)
+	if (expectedRemoteEtag !== undefined)
+		validateEtag(response, expectedRemoteEtag)
+	const arrayBuffer = await response.arrayBuffer()
 	if (remoteSize !== undefined && arrayBuffer.byteLength !== remoteSize) {
 		throw new Error('Remote Size Not Match!')
 	}
 	return arrayBuffer
+}
+
+function validateEtag(
+	response: { headers: Pick<Headers, 'get'> },
+	expected: string | null,
+) {
+	if (!expected || response.headers.get('etag') !== expected)
+		throw new Error('Remote ETag changed while downloading')
 }
 
 async function downloadRemoteFileWhole({
@@ -61,9 +73,15 @@ async function downloadRemoteFileWhole({
 	remotePath,
 	localPath,
 	remoteSize,
+	expectedRemoteEtag,
 	beforeWrite,
 }: DownloadRemoteFileOptions) {
-	const arrayBuffer = await readRemoteBinary(webdav, remotePath, remoteSize)
+	const arrayBuffer = await readRemoteBinary(
+		webdav,
+		remotePath,
+		remoteSize,
+		expectedRemoteEtag,
+	)
 	if (beforeWrite && !(await beforeWrite()))
 		throw new Error('Local file changed while downloading')
 	await mkdirsVault(vault, dirname(normalizePath(localPath)))
@@ -77,6 +95,7 @@ async function downloadRemoteFileInChunks({
 	remotePath,
 	localPath,
 	remoteSize,
+	expectedRemoteEtag,
 	mobileAppDownloadFileChunkSize,
 	beforeWrite,
 }: DownloadRemoteFileOptions & { remoteSize: number }) {
@@ -102,12 +121,14 @@ async function downloadRemoteFileInChunks({
 		const response = await webdav.customRequest(remotePath, {
 			method: 'GET',
 			headers: {
+				...(expectedRemoteEtag ? { 'If-Range': expectedRemoteEtag } : {}),
 				Range: `bytes=${offset}-${end}`,
 			},
 		})
 		if (response.status !== 206) {
 			throw new Error(`Range download failed with status ${response.status}`)
 		}
+		validateEtag(response, expectedRemoteEtag)
 		const chunk = await response.arrayBuffer()
 		const expectedLength = end - offset + 1
 		if (chunk.byteLength !== expectedLength) {

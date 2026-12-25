@@ -89,7 +89,8 @@ vi.mock('~/components/SyncProgressModal', () => ({
 const options = (localPath: string) =>
 	({ localPath, remotePath: localPath, remoteBaseDir: '/' }) as BaseTaskOptions
 const push = (path: string) => new PushTask(options(path))
-const pull = (path: string) => new PullTask({ ...options(path), remoteSize: 1 })
+const pull = (path: string) =>
+	new PullTask({ expectedRemoteEtag: 'etag', ...options(path), remoteSize: 1 })
 const moveRemote = (from: string, to: string) =>
 	new MoveRemoteTask({
 		...options(to),
