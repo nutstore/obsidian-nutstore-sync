@@ -19,7 +19,10 @@ import {
 import type { SyncScope } from '../scope'
 import ConflictResolveTask from '../tasks/conflict-resolve.task'
 import NoopTask from '../tasks/noop.task'
-import PullTask from '../tasks/pull.task'
+import PullTask, {
+	type ExpectedLocal,
+	planPullTarget,
+} from '../tasks/pull.task'
 import PushTask from '../tasks/push.task'
 import RemoveLocalTask from '../tasks/remove-local.task'
 import RemoveRemoteTask from '../tasks/remove-remote.task'
@@ -43,7 +46,7 @@ interface Member {
 }
 
 export interface ReleaseConflict extends ReleaseSummary {
-	members: Member[]
+	members: (Member & { expectedLocal: ExpectedLocal })[]
 	changes: BaseTask[]
 	verified: NoopTask[]
 }
@@ -205,11 +208,16 @@ export async function planReleases(
 						!!m[side],
 				)
 			if (manual) labels ??= await readVersions(group[0], manifest)
+			const plannedMembers: ReleaseConflict['members'] = []
+			for (const member of members) {
+				const expectedLocal = await planPullTarget(group[0].vault, member.local)
+				plannedMembers.push({ ...member, expectedLocal })
+			}
 			conflicts.push({
 				dir,
 				name,
 				kind,
-				members,
+				members: plannedMembers,
 				changes,
 				verified,
 				local: { version: labels?.local, available: available('local') },
@@ -251,7 +259,7 @@ export function releaseTasks(
 	if (!group[side].available) throw new Error(i18n.t('sync.error.fileChanged'))
 	const tasks: BaseTask[] = [...group.verified]
 	// The manifest comes last, so it is never advanced after a failed transfer.
-	for (const { path, local, remote } of group.members) {
+	for (const { path, local, remote, expectedLocal } of group.members) {
 		const task = group.changes.find((t) => t.localPath === path)
 		if (!task || (!local && !remote)) continue
 		const { options } = task
@@ -269,6 +277,7 @@ export function releaseTasks(
 				remote
 					? new PullTask({
 							...options,
+							expectedLocal,
 							expectedRemoteEtag: remote.etag ?? null,
 							remoteSize: remoteSize(remote),
 							mobileAppDownloadFileChunkSize: chunkSize,

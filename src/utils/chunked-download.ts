@@ -82,9 +82,9 @@ async function downloadRemoteFileWhole({
 		remoteSize,
 		expectedRemoteEtag,
 	)
+	await mkdirsVault(vault, dirname(normalizePath(localPath)))
 	if (beforeWrite && !(await beforeWrite()))
 		throw new Error('Local file changed while downloading')
-	await mkdirsVault(vault, dirname(normalizePath(localPath)))
 	await writeLocalBinary(vault, localPath, arrayBuffer)
 	return arrayBuffer
 }

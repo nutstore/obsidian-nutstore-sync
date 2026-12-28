@@ -232,7 +232,7 @@ export class NutstoreSync {
 		// Every run starts here, so each later outcome event closes a started run.
 		emitPreparingSync({ showNotice })
 		try {
-			const retry = { remaining: 2 }
+			const retry = { remaining: 2, changedPullTargets: new Set<string>() }
 			for (;;) {
 				const result = await this.runPlan(retry)
 				if (result)
@@ -262,8 +262,9 @@ export class NutstoreSync {
 		}
 	}
 
-	/** An undefined result means the root appeared and the plan must be rebuilt. */
+	/** An undefined result requests a fresh scan and plan. */
 	private async runPlan(retry: {
+		changedPullTargets: Set<string>
 		remaining: number
 	}): Promise<SyncStartResult | undefined> {
 		const { mode, syncPolicy } = this.options
@@ -310,7 +311,12 @@ export class NutstoreSync {
 						localStats,
 					)
 				case SyncPolicy.ReceiveOnly:
-					return new ReceiveOnlySyncDecider(this, syncRecord, localStats)
+					return new ReceiveOnlySyncDecider(
+						this,
+						syncRecord,
+						localStats,
+						retry.changedPullTargets,
+					)
 				case SyncPolicy.ReceiveOnlyRevertLocalChanges:
 					return new ReceiveOnlyRevertLocalChangesSyncDecider(
 						this,
@@ -319,7 +325,12 @@ export class NutstoreSync {
 					)
 				case SyncPolicy.TwoWay:
 				default:
-					return new TwoWaySyncDecider(this, syncRecord, localStats)
+					return new TwoWaySyncDecider(
+						this,
+						syncRecord,
+						localStats,
+						retry.changedPullTargets,
+					)
 			}
 		})()
 		this.emitPreparationProgress({ phase: 'analyzing' })
@@ -764,6 +775,11 @@ export class NutstoreSync {
 			}
 		}
 
+		// An automatic retry must not authorize overwriting the newly observed edit.
+		const canReplanLocalEdit =
+			syncPolicy === SyncPolicy.ReceiveOnly ||
+			(syncPolicy === SyncPolicy.TwoWay &&
+				this.conflictStrategy !== ConflictStrategy.ServerPriority)
 		if (
 			retry.remaining > 0 &&
 			!this.isCancelled &&
@@ -771,9 +787,17 @@ export class NutstoreSync {
 			allTasksResult.some((result) => !result.success) &&
 			allTasksResult.every(
 				(result, index) =>
-					result.success || optimizedTasks[index].remoteVersionChanged,
+					result.success ||
+					optimizedTasks[index].versionChanged === 'remote' ||
+					(canReplanLocalEdit &&
+						optimizedTasks[index].versionChanged === 'local'),
 			)
 		) {
+			retry.changedPullTargets.clear()
+			for (const task of optimizedTasks) {
+				if (task.versionChanged === 'local')
+					retry.changedPullTargets.add(task.localPath)
+			}
 			retry.remaining--
 			await this.localState.traversal.clear()
 			return undefined

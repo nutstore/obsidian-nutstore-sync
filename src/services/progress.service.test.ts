@@ -90,7 +90,12 @@ const options = (localPath: string) =>
 	({ localPath, remotePath: localPath, remoteBaseDir: '/' }) as BaseTaskOptions
 const push = (path: string) => new PushTask(options(path))
 const pull = (path: string) =>
-	new PullTask({ expectedRemoteEtag: 'etag', ...options(path), remoteSize: 1 })
+	new PullTask({
+		expectedLocal: null,
+		expectedRemoteEtag: 'etag',
+		...options(path),
+		remoteSize: 1,
+	})
 const moveRemote = (from: string, to: string) =>
 	new MoveRemoteTask({
 		...options(to),

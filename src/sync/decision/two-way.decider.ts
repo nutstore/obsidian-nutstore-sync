@@ -115,7 +115,7 @@ export async function twoWayDecider(
 				// record and let conflict resolution compare bytes before a push.
 				if (!localChanged && !remoteChanged) continue
 				if (!localChanged) {
-					pull(options, remote)
+					await pull(options, remote, record.base?.key)
 					continue
 				}
 				if (
@@ -170,7 +170,7 @@ export async function twoWayDecider(
 					tasks.push(taskFactory.createRemoveRemoteTask(options))
 				else removedMoveCandidates.push({ path: p, remote, record })
 			} else {
-				pull(options, remote)
+				await pull(options, remote)
 			}
 			continue
 		}

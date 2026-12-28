@@ -114,9 +114,16 @@ export function prepareDecision(
 		return true
 	}
 
-	function pull(options: TaskOptions, remote: FileStatModel) {
+	async function pull(
+		options: TaskOptions,
+		remote: FileStatModel,
+		baseHash?: string,
+	) {
+		const local = localByPath.get(options.localPath)
 		tasks.push(
-			taskFactory.createPullTask({
+			await taskFactory.createPullTask({
+				local: local?.isDir ? undefined : local,
+				baseHash,
 				...options,
 				remoteSize: hasKnownFileSize(remote) ? remote.size : undefined,
 				mobileAppDownloadFileChunkSize: settings.mobileAppDownloadFileChunkSize,

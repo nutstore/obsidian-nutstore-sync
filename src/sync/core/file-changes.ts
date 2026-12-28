@@ -60,6 +60,9 @@ export async function getFileChanges(
 	const localSizeChanged =
 		!record.local.isDir && local.size !== record.local.size
 	const remoteChanged = hasRemoteFileChanged(remote, record.remote)
+	// A failed pull can prove an edit even when both size and mtime are unchanged.
+	if (remoteChanged && input.changedPullTargets?.has(local.path))
+		return { localChanged: true, remoteChanged }
 	let localChanged = localMtimeChanged || localSizeChanged
 	let contentCheck = localSizeChanged ? 'size-differs' : 'mtime-unchanged'
 	if (localMtimeChanged && !localSizeChanged) {

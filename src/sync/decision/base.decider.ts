@@ -16,7 +16,7 @@ import MkdirLocalTask from '../tasks/mkdir-local.task'
 import MkdirRemoteTask from '../tasks/mkdir-remote.task'
 import MoveRemoteTask from '../tasks/move-remote.task'
 import NoopTask from '../tasks/noop.task'
-import PullTask from '../tasks/pull.task'
+import PullTask, { planPullTarget } from '../tasks/pull.task'
 import PushTask from '../tasks/push.task'
 import RemoveLocalTask from '../tasks/remove-local.task'
 import RemoveRemoteTask from '../tasks/remove-remote.task'
@@ -37,6 +37,7 @@ export default abstract class BaseSyncDecider {
 		protected sync: NutstoreSync,
 		protected syncRecordStorage: SyncRecord,
 		private readonly localStats: SyncDecisionInput['localStats'],
+		private readonly changedPullTargets?: ReadonlySet<string>,
 	) {}
 
 	abstract decide(): MaybePromise<BaseTask[]>
@@ -89,8 +90,13 @@ export default abstract class BaseSyncDecider {
 			]),
 		)
 		const taskFactory: TaskFactory = {
-			createPullTask: (options: PullTaskOptions) =>
+			createPullTask: async ({
+				local,
+				baseHash,
+				...options
+			}: PullTaskOptions) =>
 				new PullTask({
+					expectedLocal: await planPullTarget(this.vault, local, baseHash),
 					...commonTaskOptions,
 					...options,
 					expectedRemoteEtag: remoteEtags.get(options.localPath) ?? null,
@@ -163,6 +169,7 @@ export default abstract class BaseSyncDecider {
 		}
 
 		return {
+			changedPullTargets: this.changedPullTargets,
 			logger: this.sync.logger,
 			settings: {
 				skipLargeFiles: this.sync.settings.skipLargeFiles,

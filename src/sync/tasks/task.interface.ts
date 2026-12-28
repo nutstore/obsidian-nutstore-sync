@@ -52,7 +52,7 @@ export interface ScopeTarget {
 export abstract class BaseTask {
 	constructor(readonly options: BaseTaskOptions) {}
 
-	remoteVersionChanged = false
+	versionChanged?: 'remote' | 'local'
 
 	protected async uploadFile(
 		bytes: ArrayBuffer,
@@ -73,7 +73,7 @@ export abstract class BaseTask {
 			if (!uploaded) throw new Error('Upload failed')
 		} catch (error) {
 			if (etag && extractHttpStatus(error) === 412) {
-				this.remoteVersionChanged = true
+				this.versionChanged = 'remote'
 				this.snapshots.clear()
 			}
 			throw error

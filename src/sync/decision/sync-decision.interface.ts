@@ -1,5 +1,9 @@
 import { FsWalkResult } from '~/fs/fs.interface'
-import type { StatModel, SyncRecordModel } from '~/migrations/versioned-types'
+import type {
+	FileStatModel,
+	StatModel,
+	SyncRecordModel,
+} from '~/migrations/versioned-types'
 import type { SyncLogger } from '~/sync/log'
 import {
 	ConflictStrategy,
@@ -45,6 +49,8 @@ export interface ConflictTaskOptions extends TaskOptions {
 }
 
 export interface PullTaskOptions extends TaskOptions {
+	local: FileStatModel | undefined
+	baseHash?: string
 	remoteSize?: number
 	mobileAppDownloadFileChunkSize?: string
 }
@@ -52,7 +58,7 @@ export interface PullTaskOptions extends TaskOptions {
 export type SkippedTaskOptions = TaskOptions & SkippedTaskReasonOptions
 
 export interface TaskFactory {
-	createPullTask(options: PullTaskOptions): BaseTask
+	createPullTask(options: PullTaskOptions): Promise<BaseTask>
 	createPushTask(options: TaskOptions): BaseTask
 	createMoveRemoteTask(options: MoveRemoteTaskOptionsInput): BaseTask
 	createConflictResolveTask(options: ConflictTaskOptions): BaseTask
@@ -67,6 +73,7 @@ export interface TaskFactory {
 }
 
 export interface SyncDecisionInput {
+	changedPullTargets?: ReadonlySet<string>
 	logger: SyncLogger
 	settings: SyncDecisionSettings
 	localStats: FsWalkResult[]

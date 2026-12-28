@@ -71,7 +71,7 @@ export async function receiveOnlyDecider(
 				continue
 			}
 			if (!record) {
-				if (mode.revertLocalChanges) pull(options, remote)
+				if (mode.revertLocalChanges) await pull(options, remote)
 				else
 					tasks.push(
 						taskFactory.createSkippedTask({
@@ -96,7 +96,11 @@ export async function receiveOnlyDecider(
 					localPath: p,
 					remotePath: remotePathToAbsolute(remoteBaseDir, p),
 				})
-				pull(options, remote)
+				await pull(
+					options,
+					remote,
+					mode.revertLocalChanges ? undefined : record.base?.key,
+				)
 			} else if (localChanged && remoteChanged && !mode.revertLocalChanges) {
 				logger.debug({
 					reason: 'both local and remote changed — skip',
@@ -134,7 +138,7 @@ export async function receiveOnlyDecider(
 				localPath: p,
 				remotePath: remotePathToAbsolute(remoteBaseDir, p),
 			})
-			if (!skipOversized(options, local, remote)) pull(options, remote)
+			if (!skipOversized(options, local, remote)) await pull(options, remote)
 			continue
 		}
 
@@ -200,7 +204,7 @@ export async function receiveOnlyDecider(
 		}
 
 		if (!canRemoveFolder('local', local.path)) continue
-		if (remote) pull(options, remote)
+		if (remote) await pull(options, remote)
 		removeLocalFolderTasks.push(
 			taskFactory.createRemoveLocalTask({
 				...options,

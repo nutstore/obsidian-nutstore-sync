@@ -1552,6 +1552,76 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		).toBe('protected-local-v2')
 	})
 
+	it.each(['queued', 'downloading', 'created'] as const)(
+		'replans a pull without losing a local edit (%s)',
+		async (phase) => {
+			const world = createSyncWorld()
+			const path = 'race.md'
+			const absolute = REMOTE_BASE_DIR + path
+			const mtime = 1700000000000
+			if (phase !== 'created') {
+				world.vault.seedFile(path, 'AAAA', mtime)
+				expect((await runSync(world)).failedCount).toBe(0)
+			}
+			world.remote.seedFile(absolute, 'BBBB', mtime)
+			world.remote.clearOps()
+			let plans = 0
+			const edit = () => world.vault.seedFile(path, 'CCCC', mtime)
+			const sub = onStartSync().subscribe(() => {
+				plans++
+				if (plans === 1 && phase !== 'downloading') edit()
+			})
+			world.remote.onAfterOp = (op) => {
+				if (op.op === 'get' && op.path === absolute && plans === 1) {
+					expect(phase).toBe('downloading')
+					edit()
+				}
+			}
+			try {
+				expect((await runSync(world)).failedCount).toBe(0)
+			} finally {
+				sub.unsubscribe()
+				world.remote.onAfterOp = undefined
+			}
+			expect(plans).toBe(2)
+			const copy = buildConflictCopyPath(
+				path,
+				await sha256Hex(encoder.encode('CCCC')),
+			)
+			expect(world.vault.readTextDirect(path)).toBe('BBBB')
+			expect(world.vault.readTextDirect(copy)).toBe('CCCC')
+			await assertRecordsHonest(world)
+		},
+	)
+
+	it.each([SyncPolicy.ReceiveOnly, SyncPolicy.ReceiveOnlyRevertLocalChanges])(
+		'protects a queued local edit under %s',
+		async (policy) => {
+			const world = createSyncWorld()
+			const path = 'receive.md'
+			const mtime = 1700000000000
+			world.vault.seedFile(path, 'AAAA', mtime)
+			expect((await runSync(world)).failedCount).toBe(0)
+			const record = await world.syncRecord.getRecord(path)
+			world.remote.seedFile(REMOTE_BASE_DIR + path, 'BBBB', mtime)
+			world.remote.clearOps()
+			const sub = onStartSync().subscribe(() => {
+				world.vault.seedFile(path, 'CCCC', mtime)
+			})
+			try {
+				const result = await runSync(world, { policy })
+				expect(result.failedCount).toBe(
+					policy === SyncPolicy.ReceiveOnly ? 0 : 1,
+				)
+			} finally {
+				sub.unsubscribe()
+			}
+			expect(world.vault.readTextDirect(path)).toBe('CCCC')
+			expect(world.remote.ops.some((op) => op.op === 'get')).toBe(false)
+			expect(await world.syncRecord.getRecord(path)).toEqual(record)
+		},
+	)
+
 	it('recompares a moved file when the remote source changed after planning', async () => {
 		const world = createSyncWorld()
 		world.vault.seedFile('old.md', 'local')
