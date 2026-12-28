@@ -85,6 +85,13 @@ export function classifyPath(rawPath: string, configDir?: string): PathClass {
 		case 'markdown':
 			return { kind: 'markdown', storeBase: true, allowConflictCopy: true }
 		case 'txt':
+		case 'css':
+		case 'js':
+		case 'ts':
+		case 'py':
+		case 'tex':
+		case 'org':
+		case 'rst':
 			return { kind: 'plain-text', storeBase: true, allowConflictCopy: true }
 		case 'canvas':
 			return { kind: 'canvas', storeBase: true, allowConflictCopy: true }

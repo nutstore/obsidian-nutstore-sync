@@ -31,10 +31,11 @@ describe('resolveAutoMerge routing', () => {
 		})
 	})
 
-	it('refuses opaque non-vault files', () => {
+	it('refuses to merge plugin release scripts', () => {
 		expect(
 			resolveAutoMerge({
-				filePath: 'scripts/helper.js',
+				filePath: '.obsidian/plugins/helper/main.js',
+				configDir: '.obsidian',
 				baseContentText: 'const a = 1;\nconst b = 2;',
 				localContentText: 'const a = 10;\nconst b = 2;',
 				remoteContentText: 'const a = 1;\nconst b = 20;',

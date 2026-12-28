@@ -73,8 +73,21 @@ describe('path classification', () => {
 		expect(isChatMetaPath(session)).toBe(false)
 	})
 
+	it.each(['css', 'js', 'ts', 'py', 'tex', 'org', 'rst'])(
+		'stores a base and routes vault .%s files to Diff3',
+		(ext) => {
+			const path = `素材/示例🎨.${ext}`
+			expect(classifyPath(path, config)).toEqual({
+				kind: 'plain-text',
+				storeBase: true,
+				allowConflictCopy: true,
+			})
+			expect(matchMergeEngine(path, config)?.id).toBe('clean-text-diff3')
+		},
+	)
+
 	it.each([
-		...['js', 'ts', 'css', 'html', 'svg', 'png', 'pdf'].map(
+		...['html', 'svg', 'png', 'pdf'].map(
 			(ext) => [`素材/示例🎨.${ext}`, true] as const,
 		),
 		[`${config}/plugins/扩展-🧩/main.js`, false],
