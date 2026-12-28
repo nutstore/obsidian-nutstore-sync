@@ -3,7 +3,6 @@ import { Bash } from 'just-bash/browser'
 import type { App } from 'obsidian'
 import type { PermissionGuard } from '~/ai/tools/permission-guard'
 import { ReversibleOpRecorder } from './fs'
-import { archiveCommands } from './zip'
 import { VAULT_MOUNT_POINT, VaultFileSystemManager } from '../vault-filesystem'
 import type { SettingsSnapshotFn, SettingsUpdater } from '../tool-context'
 
@@ -26,7 +25,7 @@ function createBash({
 	return new Bash({
 		fs,
 		cwd: VAULT_MOUNT_POINT,
-		customCommands: [...archiveCommands, ...customCommands],
+		customCommands,
 	})
 }
 

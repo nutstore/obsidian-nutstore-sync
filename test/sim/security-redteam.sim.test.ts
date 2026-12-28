@@ -1,13 +1,10 @@
 import * as fc from 'fast-check'
-import { zipSync } from 'fflate/browser'
-import { Bash, InMemoryFs } from 'just-bash/browser'
 import { describe, expect, it } from 'vitest'
 import { ObsidianVaultFs, ReversibleOpRecorder } from '~/ai/tools/bash/fs'
 import {
 	createCompressedFileContent,
 	decodeReversibleFileSnapshot,
 } from '~/ai/chat/messages/reversible-content'
-import { archiveCommands } from '~/ai/tools/bash/zip'
 import {
 	applyNormalizedSettingsPatch,
 	parseSettingsWhitelistJson,
@@ -149,78 +146,6 @@ describe('Red-team security & sandbox fuzzing', () => {
 				),
 				simParams(120, 301),
 			)
-		})
-	})
-
-	describe('zip / unzip Zip Slip & decompression bomb defense', () => {
-		it('rejects Zip Slip traversal payloads without writing outside destination', async () => {
-			const evilEntryNames = [
-				'../escape.md',
-				'../../outside/pwn.md',
-				'sub/../../escape.md',
-				'/etc/passwd',
-				'foo\\..\\bar.md',
-				'dir//file.md',
-			]
-
-			for (const evilName of evilEntryNames) {
-				const fs = new InMemoryFs()
-				await fs.mkdir('/work/extract', { recursive: true })
-				const archiveBytes = zipSync({
-					[evilName]: new TextEncoder().encode('malicious payload / 恶意负载'),
-				})
-				await fs.writeFile('/work/evil.zip', archiveBytes)
-
-				const bash = new Bash({
-					fs,
-					cwd: '/work',
-					customCommands: archiveCommands,
-				})
-				const res = await bash.exec('unzip evil.zip -d /work/extract')
-				expect(res.exitCode).not.toBe(0)
-				expect(res.stderr).toMatch(/unsafe archive entry/i)
-				expect(await fs.exists('/work/escape.md')).toBe(false)
-				expect(await fs.exists('/escape.md')).toBe(false)
-				expect(await fs.exists('/etc/passwd')).toBe(false)
-			}
-		})
-
-		it('rejects archives exceeding decompression size limits', async () => {
-			const fs = new InMemoryFs()
-			await fs.mkdir('/work/out', { recursive: true })
-			// Highly compressible repeated data that inflates past maxOutputSize
-			const big = new Uint8Array(256 * 1024).fill(65)
-			await fs.writeFile('/work/bomb.zip', zipSync({ 'huge.txt': big }))
-
-			const bash = new Bash({
-				fs,
-				cwd: '/work',
-				customCommands: archiveCommands,
-				executionLimits: { maxOutputSize: 4096 },
-			})
-			const res = await bash.exec('unzip bomb.zip -d /work/out')
-			expect(res.exitCode).not.toBe(0)
-			expect(res.stderr).toMatch(/exceeds limit/i)
-			expect(await fs.exists('/work/out/huge.txt')).toBe(false)
-		})
-
-		it('round-trips Unicode/CJK/Emoji zip entries safely', async () => {
-			const fs = new InMemoryFs()
-			await fs.mkdir('/src/文档🌱', { recursive: true })
-			const payload = 'Neutral zip content / 中性压缩内容 🌿\nLine 2 🛠️'
-			await fs.writeFile('/src/文档🌱/示例.md', payload)
-
-			const bash = new Bash({
-				fs,
-				cwd: '/src',
-				customCommands: archiveCommands,
-			})
-			const zipRes = await bash.exec('zip -r /bundle.zip 文档🌱')
-			expect(zipRes.exitCode).toBe(0)
-
-			const unzipRes = await bash.exec('unzip /bundle.zip -d /restored')
-			expect(unzipRes.exitCode).toBe(0)
-			expect(await fs.readFile('/restored/文档🌱/示例.md')).toBe(payload)
 		})
 	})
 
