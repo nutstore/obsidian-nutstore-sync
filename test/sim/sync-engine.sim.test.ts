@@ -989,6 +989,83 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		expect(await world.syncRecord.getRecords()).toEqual(records)
 	})
 
+	it.each(['a.bin', 'a.unknown', 'attachment'])(
+		'preserves distinct bytes when %s differs only by a BOM prefix',
+		async (path) => {
+			const world = createSyncWorld()
+			const local = new Uint8Array([0xef, 0xbb, 0xbf, 1, 2, 3])
+			const remote = new Uint8Array([1, 2, 3])
+			world.vault.seedFile(path, local)
+			world.remote.seedFile(REMOTE_BASE_DIR + path, remote)
+			expect((await runSync(world)).failedCount).toBe(0)
+			const copy = buildConflictCopyPath(path, await sha256Hex(local))
+			const expected = new Map([
+				[path, remote],
+				[copy, local],
+			])
+			expect(world.files()).toEqual(expected)
+			expect(world.remote.snapshotFiles(REMOTE_BASE_DIR)).toEqual(expected)
+			await assertRecordsHonest(world)
+		},
+	)
+
+	it.each(['md', 'csv', 'svg', 'xml', 'html', 'yaml', 'yml'])(
+		'converges .%s files with only a BOM difference without a conflict copy',
+		async (ext) => {
+			const world = createSyncWorld()
+			const path = 'text.' + ext
+			const text = '名称,数量\n苹果,2\n'
+			world.vault.seedFile(path, '\uFEFF' + text)
+			world.remote.seedFile(REMOTE_BASE_DIR + path, text)
+			expect((await runSync(world)).failedCount).toBe(0)
+			const expected = new Map([[path, encoder.encode(text)]])
+			expect(world.files()).toEqual(expected)
+			expect(world.remote.snapshotFiles(REMOTE_BASE_DIR)).toEqual(expected)
+			await assertRecordsHonest(world)
+		},
+	)
+
+	it('preserves both CSV versions when the rows differ', async () => {
+		const world = createSyncWorld()
+		const path = 'items.csv'
+		const local = encoder.encode('\uFEFFname,count\napple,1\n')
+		const remote = encoder.encode('name,count\napple,2\n')
+		world.vault.seedFile(path, local)
+		world.remote.seedFile(REMOTE_BASE_DIR + path, remote)
+		expect((await runSync(world)).failedCount).toBe(0)
+		const copy = buildConflictCopyPath(path, await sha256Hex(local))
+		expect(world.files().get(copy)).toEqual(local)
+		expect(world.files().get(path)).toEqual(remote)
+		await assertRecordsHonest(world)
+	})
+
+	it.each([
+		{ path: 'merge.md', remoteHasBom: true },
+		{ path: 'merge.js', remoteHasBom: false },
+	])(
+		'preserves the remote BOM choice in newly merged $path',
+		async ({ path, remoteHasBom }) => {
+			const world = createSyncWorld()
+			const localPrefix = remoteHasBom ? '' : '\uFEFF'
+			const remotePrefix = remoteHasBom ? '\uFEFF' : ''
+			world.vault.seedFile(path, 'first\ncommon\nlast\n')
+			expect((await runSync(world)).completed).toBe(true)
+			world.clock.advance(2000)
+			world.vault.seedFile(path, localPrefix + 'local\ncommon\nlast\n')
+			world.remote.seedFile(
+				REMOTE_BASE_DIR + path,
+				remotePrefix + 'first\ncommon\nremote\n',
+			)
+
+			expect((await runSync(world)).completed).toBe(true)
+			const bytes = encoder.encode(remotePrefix + 'local\ncommon\nremote\n')
+			const expected = new Map([[path, bytes]])
+			expect(world.files()).toEqual(expected)
+			expect(world.remote.snapshotFiles(REMOTE_BASE_DIR)).toEqual(expected)
+			await assertRecordsHonest(world)
+		},
+	)
+
 	it.each([false, true])(
 		'replans after a concurrent PUT (merge=%s)',
 		async (merge) => {

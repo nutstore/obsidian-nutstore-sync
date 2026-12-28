@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest'
 import { resolveAutoMerge } from './merge-utils'
 
 describe('resolveAutoMerge routing', () => {
+	it('rejects decoded text equality for an unknown file type', () => {
+		expect(
+			resolveAutoMerge({
+				filePath: 'a.bin',
+				localContentText: 'same',
+				remoteContentText: 'same',
+				baseContentText: '',
+				hasBase: false,
+			}),
+		).toMatchObject({ success: false, conflictReason: 'not-mergeable' })
+	})
+
 	it('merges disjoint text edits through the router', () => {
 		const result = resolveAutoMerge({
 			filePath: '笔记/说明-🌱.md',

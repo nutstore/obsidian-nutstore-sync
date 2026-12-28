@@ -18,7 +18,10 @@ import {
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { publishSafeConflictCopy } from '../core/conflict-copy'
 import { resolveAutoMerge } from '../core/merge-utils'
-import { allowsConflictCopy } from '../core/path-classifier'
+import {
+	allowsConflictCopy,
+	allowsTextComparison,
+} from '../core/path-classifier'
 import {
 	BaseTask,
 	BaseTaskOptions,
@@ -234,8 +237,13 @@ export default class ConflictResolveTask extends BaseTask {
 		}
 		if (strategy === ConflictStrategy.ServerPriority) return write(remoteBuffer)
 
-		const localText = decodeStrictUtf8(localBuffer)
-		const remoteText = decodeStrictUtf8(remoteBuffer)
+		const compareText = allowsTextComparison(
+			this.localPath,
+			this.vault.configDir,
+		)
+		const localText = compareText ? decodeStrictUtf8(localBuffer) : null
+		const remoteText =
+			localText === null ? null : decodeStrictUtf8(remoteBuffer)
 		const baseKey = this.options.record?.base?.key
 		const baseBlob =
 			baseKey && localText !== null && remoteText !== null
@@ -287,7 +295,15 @@ export default class ConflictResolveTask extends BaseTask {
 
 		if (mergedText === remoteText) return write(remoteBuffer)
 		if (mergedText === localText) return this.upload(localBuffer, remote, local)
-		const bytes = new TextEncoder().encode(mergedText).buffer
+		// Decoding strips the BOM. Restore the remote prefix for newly merged text.
+		const remoteBytes = new Uint8Array(remoteBuffer)
+		const remoteHasBom =
+			remoteBytes[0] === 0xef &&
+			remoteBytes[1] === 0xbb &&
+			remoteBytes[2] === 0xbf
+		const bytes = new TextEncoder().encode(
+			remoteHasBom ? '\uFEFF' + mergedText : mergedText,
+		).buffer
 		await this.uploadFile(bytes, remote.etag ?? null)
 		return write(bytes, true)
 	}

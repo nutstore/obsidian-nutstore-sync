@@ -7,6 +7,7 @@ import { compileFilterRules, isPathIncluded } from '~/utils/glob-match'
 import { matchMergeEngine } from './merge-engines/router'
 import {
 	allowsConflictCopy,
+	allowsTextComparison,
 	classifyPath,
 	isChatMetaPath,
 	isChatSessionPath,
@@ -46,6 +47,7 @@ describe('path classification', () => {
 				allowConflictCopy,
 			})
 			expect(matchMergeEngine(path, config)).toBeDefined()
+			expect(allowsTextComparison(path, config)).toBe(true)
 		},
 	)
 
@@ -86,8 +88,18 @@ describe('path classification', () => {
 		},
 	)
 
+	it.each(['csv', 'SVG', 'xml', 'html', 'yaml', 'yml'])(
+		'compares .%s as text without storing a merge base or routing to Diff3',
+		(ext) => {
+			const path = `assets/file.${ext}`
+			expect(allowsTextComparison(path, config)).toBe(true)
+			expect(classifyPath(path, config).storeBase).toBe(false)
+			expect(matchMergeEngine(path, config)).toBeUndefined()
+		},
+	)
+
 	it.each([
-		...['html', 'svg', 'png', 'pdf'].map(
+		...['bin', 'png', 'pdf'].map(
 			(ext) => [`素材/示例🎨.${ext}`, true] as const,
 		),
 		[`${config}/plugins/扩展-🧩/main.js`, false],
@@ -102,6 +114,7 @@ describe('path classification', () => {
 		'never routes opaque %s to a merge engine',
 		(path, allowConflictCopy) => {
 			expect(allowsConflictCopy(path, config)).toBe(allowConflictCopy)
+			expect(allowsTextComparison(path, config)).toBe(false)
 			expect(matchMergeEngine(path, config)).toBeUndefined()
 		},
 	)

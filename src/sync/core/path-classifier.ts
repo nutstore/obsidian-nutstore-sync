@@ -11,7 +11,11 @@ export type PathClass =
 			storeBase: true
 			allowConflictCopy: true
 	  }
-	| { kind: 'vault-opaque'; storeBase: false; allowConflictCopy: true }
+	| {
+			kind: 'compare-only-text' | 'vault-opaque'
+			storeBase: false
+			allowConflictCopy: true
+	  }
 	| {
 			kind:
 				| 'chat-session'
@@ -93,12 +97,45 @@ export function classifyPath(rawPath: string, configDir?: string): PathClass {
 		case 'org':
 		case 'rst':
 			return { kind: 'plain-text', storeBase: true, allowConflictCopy: true }
+		case 'csv':
+		case 'svg':
+		case 'xml':
+		case 'html':
+		case 'yaml':
+		case 'yml':
+			return {
+				kind: 'compare-only-text',
+				storeBase: false,
+				allowConflictCopy: true,
+			}
 		case 'canvas':
 			return { kind: 'canvas', storeBase: true, allowConflictCopy: true }
 		case 'json':
 			return { kind: 'vault-json', storeBase: true, allowConflictCopy: true }
 	}
 	return { kind: 'vault-opaque', storeBase: false, allowConflictCopy: true }
+}
+
+/** UTF-8 decoding strips a leading BOM, so only recognized text may use it for equality. */
+export function allowsTextComparison(
+	rawPath: string,
+	configDir?: string,
+): boolean {
+	switch (classifyPath(rawPath, configDir).kind) {
+		case 'markdown':
+		case 'plain-text':
+		case 'compare-only-text':
+		case 'canvas':
+		case 'vault-json':
+		case 'chat-session':
+		case 'chat-meta':
+		case 'community-plugins-json':
+		case 'config-json':
+		case 'snippet-css':
+			return true
+		default:
+			return false
+	}
 }
 
 export function shouldStoreBase(rawPath: string, configDir?: string): boolean {

@@ -1,3 +1,4 @@
+import { allowsTextComparison } from '../path-classifier'
 import { canvasMergeEngine } from './canvas-merge'
 import { chatMetaMergeEngine, chatSessionMergeEngine } from './chat-merge'
 import { communityPluginsMergeEngine } from './community-plugins-merge'
@@ -36,7 +37,10 @@ export function resolveWithMergeRouter(
 	params: IntelligentMergeParams,
 	engines: readonly MergeEngine[] = MERGE_ENGINES,
 ): IntelligentMergeResult {
-	if (params.localContentText === params.remoteContentText) {
+	if (
+		params.localContentText === params.remoteContentText &&
+		allowsTextComparison(params.filePath ?? '', params.configDir)
+	) {
 		return { success: true, isIdentical: true }
 	}
 
