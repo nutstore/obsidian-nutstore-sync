@@ -2,6 +2,34 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- 保护同步下载计划
+后的本地编辑，防止数据覆盖 | Protect local edits made after sync downloads are planned.
+- 在合并中保留 UTF-8 BOM，并对二进制文件进行逐字节对比 | Preserve UTF-8 BOMs in merges and compare binary files byte-for-byte.
+- 将 Diff3 合并功能扩展至源码及文档文件 | Extend Diff3 merging to source and document files.
+- 移除 Agent Bash 中的 zip 和 unzip 命令以精简工具集 | Remove zip and unzip commands from agent Bash.
+- 增强同步安全性：在写入下载、上传更新或执行移动操作前严格验证远程 ETag，并在 HTTP 412 冲突时重新规划 | Strengthen sync safety: verify remote ETags before writing downloads, uploads, or moves, and replan on HTTP 412.
+- 优化 Canvas 合并：确保插入节点的堆叠顺序正确 | Fix: preserve inserted node stacking order in Canvas merges.
+- 新增坚果云 AI 每月额度领取功能 | Add monthly Nutstore AI credit claims.
+- 重构聊天会话存储至 v2 版本，支持会话文件版本控制并迁移旧版数据 | Refactor chat sessions to v2 storage with versioning and legacy data migration.
+- 引入应用诊断功能及分应用权限管理 | Add app diagnostics and per-app permissions.
+- 提升 Agent 文件系统写入、补丁处理及虚拟环境临时文件处理的安全性 | Make agent filesystem writes, patches, and temporary file handling safer.
+- 新增交互式冲突解决器，并在同步规划中检测版本冲突 | Add an interactive conflict resolver and detect release conflicts during sync planning.
+- 支持按文件类型合并，并保留冲突的库版本 | Support merging by file type and preserve conflicting vault versions.
+- 强化 WebDAV 遍历、重试机制及增量恢复能力 | Harden WebDAV traversal, retries, and delta recovery.
+- 支持使用设备凭据登录坚果云 WebDAV | Use device credentials for Nutstore WebDAV sign-in.
+- 迁移设备设置，并将同步设置保留在本地 | Migrate device settings and keep sync settings local.
+- 在库中持久化本地对象与同步基准线 | Persist local objects and sync baselines in the vault.
+- 新增 `@nutstore/lsm` 线性状态机软件包 | Add @nutstore/lsm linear state machine package.
+- 改进同步检测：比较修改时间的同时对比文件大小 | Compare file size alongside mtime when detecting sync changes.
+- 优化 `.gitignore` 匹配逻辑，支持无斜杠模式匹配叶节点 | Match slashless gitignore patterns against leaf segment only.
+- 支持将本地文件移动同步为单个远程 MOVE 操作 | Sync local file moves as a single remote MOVE.
+- 重新设计坚果云 AI 概览页的模型列表 | Redesign Nutstore AI overview model list.
+- 确保后台同步运行时保留手动同步的进度状态 | Preserve manual sync progress during background sync.
+- 优化内部架构：引入 UUID v7 ID、延迟加载服务商预设、精简 Chatbox 运行时及消息类型 | Refactor: use UUID v7, load provider presets lazily, and streamline Chatbox runtime/message types.
+
+
 ## [1.6.2] - 2026-11-17
 
 - 修复召回草稿在持久化前未进行同步的问题 | Fix: sync recalled drafts before persistence
