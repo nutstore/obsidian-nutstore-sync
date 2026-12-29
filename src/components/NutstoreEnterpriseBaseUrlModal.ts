@@ -7,6 +7,8 @@ import {
 import type NutstorePlugin from '..'
 
 export default class NutstoreEnterpriseBaseUrlModal extends Modal {
+	private saving = false
+
 	constructor(private plugin: NutstorePlugin) {
 		super(plugin.app)
 	}
@@ -54,21 +56,11 @@ export default class NutstoreEnterpriseBaseUrlModal extends Modal {
 	}
 
 	private async save(value: string) {
+		if (this.saving) return
 		const trimmed = value.trim()
-		if (!trimmed) {
-			this.plugin.settings.nutstoreEnterpriseBaseUrl = ''
-			await this.plugin.settingsService.saveSettings()
-			await this.plugin.settingTab?.rerenderIfVisible()
-			this.close()
-			return
-		}
-
+		let nextUrl: string
 		try {
-			this.plugin.settings.nutstoreEnterpriseBaseUrl =
-				normalizeNutstoreBaseUrl(trimmed)
-			await this.plugin.settingsService.saveSettings()
-			await this.plugin.settingTab?.rerenderIfVisible()
-			this.close()
+			nextUrl = trimmed ? normalizeNutstoreBaseUrl(trimmed) : ''
 		} catch (error) {
 			const reason =
 				error instanceof NutstoreBaseUrlValidationError
@@ -79,6 +71,24 @@ export default class NutstoreEnterpriseBaseUrlModal extends Modal {
 					reason,
 				}),
 			)
+			return
+		}
+		const previousUrl = this.plugin.settings.nutstoreEnterpriseBaseUrl
+		this.saving = true
+		try {
+			this.plugin.settings.nutstoreEnterpriseBaseUrl = nextUrl
+			await this.plugin.settingsService.saveSyncSettings()
+			await this.plugin.settingTab?.rerenderIfVisible()
+			this.close()
+		} catch (error) {
+			this.plugin.settings.nutstoreEnterpriseBaseUrl = previousUrl
+			new Notice(
+				error instanceof Error && error.message
+					? error.message
+					: i18n.t('settings.ai.errors.saveFailed'),
+			)
+		} finally {
+			this.saving = false
 		}
 	}
 

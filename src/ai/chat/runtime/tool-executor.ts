@@ -4,7 +4,9 @@ import { guardAppIO } from '~/modules/guard-io'
 import { throwIfAborted } from '~/utils/abort'
 import type { App } from 'obsidian'
 import type { AgentCommunication } from '~/ai/tools/agent-communication'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
+import type { AIModelConfig } from '~/migrations/versioned-types'
+import type { NutstoreSettings } from '~/settings/types'
 
 import { findAgent } from '~/ai/chat/agents/agent-tree'
 import {
@@ -20,7 +22,6 @@ import { MAX_TASK_DEPTH } from '~/ai/chat/prompts'
 import type { ChatState } from '~/ai/chat/runtime/chat-state'
 import type { RuntimeStates } from '~/ai/chat/runtime/runtime-state'
 import { resolveChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
-import type { AIModelConfig } from '~/ai/core/types'
 import {
 	createFragmentReadTracker,
 	type ReadTracker,
@@ -40,7 +41,6 @@ import type {
 } from '~/ai/tools/tool-context'
 import type { MemoryRepository } from '~/ai/memory/repository'
 import type McpService from '~/services/mcp.service'
-import type { NutstoreSettings } from '~/settings'
 
 export interface StableToolsContext {
 	app: App
@@ -193,8 +193,8 @@ export class ToolExecutor {
 							},
 							{
 								sessionTitle:
-									this.state.sessionIndex.find((item) => item.id === session.id)
-										?.title || deriveTitle(session),
+									this.state.sessionIndex.get(session.id)?.title ||
+									deriveTitle(session),
 								modalMountTarget: this.getChatModalMountTarget(),
 								signal: effectiveSignal,
 							},
@@ -210,7 +210,10 @@ export class ToolExecutor {
 		return {
 			app,
 			fileSystemManager: this.fileSystemManager.withDefaults({
-				appLifecycle: this.workspaces?.service,
+				appLifecycle:
+					definition.id === MASTER_AGENT_ID
+						? this.workspaces?.service
+						: undefined,
 				appWorkspaceBinding,
 				openApp: async (appId) => {
 					check()

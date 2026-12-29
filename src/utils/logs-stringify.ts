@@ -37,7 +37,7 @@ export default function logsStringify(logs: unknown): string | undefined {
 			return `[${logs.timestamp}] [${logs.level}] ${serializedArgs}`
 		}
 
-		// Legacy fallback for any old-format entries
+		// Fallback for values outside the current log entry shape.
 		return formatError(logs)
 	} catch {
 		return formatError(logs)

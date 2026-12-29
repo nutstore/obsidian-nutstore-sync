@@ -1,6 +1,6 @@
 import { cloneDeep } from 'es-toolkit/compat'
 import type { ChatProviderSetupDraft } from '~/ai/chat/ui/types'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import { createProviderConfig, slugifyProviderId } from './config'
 
 export function providerToEditorDraft(

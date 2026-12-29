@@ -1,6 +1,10 @@
 import { generateText, type ModelMessage, type ToolSet } from 'ai'
 import type { App } from 'obsidian'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 import { findLatestTodos, resolveUsedContextTokens } from '~/ai/chat/domain'
 import type { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { deriveTitle } from '~/ai/chat/messages/message-utils'
@@ -11,13 +15,11 @@ import {
 import { buildAgentSystemPrompt, COMPRESSION_PROMPT } from '~/ai/chat/prompts'
 import type { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 import { resolveModelOutputLimit } from '~/ai/core/inference'
 import {
 	prepareMessagesForModel,
 	resolveLanguageModel,
 } from '~/ai/core/runtime'
-import type { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
 
 const FALLBACK_CONTEXT_WINDOW = 256 * 1024
 const MIN_CONTEXT_SAFETY_MARGIN = 4096
@@ -417,7 +419,6 @@ export async function commitContextCompression({
 	})
 	store.upsertSessionIndexItem(session, deriveTitle(session))
 	await store.persistSession(session)
-	await store.persistMetaAndIndex()
 	return true
 }
 

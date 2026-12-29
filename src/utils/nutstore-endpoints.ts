@@ -1,5 +1,9 @@
 import { DEFAULT_NS_DAV_ENDPOINT, DEFAULT_NS_NSDAV_ENDPOINT } from '~/consts'
-import type { NutstoreSettings } from '~/settings'
+
+export interface NutstoreEndpointSettings {
+	loginMode: 'manual' | 'sso'
+	nutstoreEnterpriseBaseUrl: string
+}
 
 const URL_SCHEME_REGEX = /^[a-z][a-z\d+\-.]*:\/\//i
 const URL_SCHEME_PREFIX_REGEX = /^[a-z][a-z\d+\-.]*:/i
@@ -8,8 +12,7 @@ const DOMAIN_LIKE_BASE_URL_REGEX =
 	/^(?:localhost|(?:\d{1,3}\.){3}\d{1,3}|(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)(?::\d{1,5})?(?:[/?#].*)?$/i
 
 export type NutstoreBaseUrlValidationReason =
-	| 'invalidFormat'
-	| 'unsupportedProtocol'
+	'invalidFormat' | 'unsupportedProtocol'
 
 export class NutstoreBaseUrlValidationError extends Error {
 	constructor(public readonly reason: NutstoreBaseUrlValidationReason) {
@@ -59,16 +62,7 @@ export function normalizeNutstoreBaseUrl(value: string) {
 	return trimTrailingSlash(url.toString())
 }
 
-export function isValidNutstoreBaseUrl(value: string) {
-	try {
-		normalizeNutstoreBaseUrl(value)
-		return true
-	} catch {
-		return false
-	}
-}
-
-function getCustomNutstoreBaseUrl(settings: NutstoreSettings) {
+function getCustomNutstoreBaseUrl(settings: NutstoreEndpointSettings) {
 	if (settings.loginMode !== 'manual') {
 		return null
 	}
@@ -82,12 +76,12 @@ function getCustomNutstoreBaseUrl(settings: NutstoreSettings) {
 	}
 }
 
-export function getNutstoreDavEndpoint(settings: NutstoreSettings) {
+export function getNutstoreDavEndpoint(settings: NutstoreEndpointSettings) {
 	const customBaseUrl = getCustomNutstoreBaseUrl(settings)
 	return customBaseUrl ? `${customBaseUrl}/dav` : DEFAULT_NS_DAV_ENDPOINT
 }
 
-export function getNutstoreNsdavEndpoint(settings: NutstoreSettings) {
+export function getNutstoreNsdavEndpoint(settings: NutstoreEndpointSettings) {
 	const customBaseUrl = getCustomNutstoreBaseUrl(settings)
 	return customBaseUrl ? `${customBaseUrl}/nsdav` : DEFAULT_NS_NSDAV_ENDPOINT
 }

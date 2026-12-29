@@ -1,27 +1,28 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatSession } from '~/ai/chat/domain'
 import type {
 	ChatMetaFile,
 	ChatSessionFilePayload,
-} from '~/ai/chat/session/session-files'
-import type { PersistedChatSession } from '~/ai/chat/session/session-persistence'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+	PersistedChatSession,
+} from '~/migrations/versioned-types'
+import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
+import { migrateChatSession } from '~/migrations/lsm/chat/session'
+import { canvasMergeEngine } from './canvas-merge'
 import {
 	chatMetaMergeEngine,
 	chatSessionMergeEngine,
 	isChatMetaPath,
 	isChatSessionPath,
 } from './chat-merge'
-import { diff3MergeEngine } from './diff3-merge'
+import { communityPluginsMergeEngine } from './community-plugins-merge'
+import { cleanTextMergeEngine } from './diff3-merge'
 import { jsonMergeEngine } from './json-merge'
 import {
-	DIFF3_MERGE_ENGINES,
-	NO_CONFLICT_MERGE_ENGINES,
+	MERGE_ENGINES,
 	matchMergeEngine,
 	resolveWithMergeRouter,
 } from './router'
-import { resolveByDiff3Merge, resolveByIntelligentMerge } from '../merge-utils'
-import { yjsTextMergeEngine } from './yjs-text-merge'
+import { resolveAutoMerge } from '../merge-utils'
 
 function makeMessage(
 	id: string,
@@ -115,50 +116,43 @@ describe('merge router & pure path matchers', () => {
 		)
 	})
 
-	it('routes paths by priority across Diff3 and NoConflictMerge pipelines', () => {
+	it('routes paths by priority across the unified MERGE_ENGINES pipeline', () => {
 		expect(
 			matchMergeEngine(
 				'.agents/nutstore-sync/sessions/abc.json',
-				NO_CONFLICT_MERGE_ENGINES,
+				'.obsidian',
+				MERGE_ENGINES,
 			)?.id,
 		).toBe(chatSessionMergeEngine.id)
 		expect(
 			matchMergeEngine(
 				'.agents/nutstore-sync/chat-meta.json',
-				NO_CONFLICT_MERGE_ENGINES,
+				'.obsidian',
+				MERGE_ENGINES,
 			)?.id,
 		).toBe(chatMetaMergeEngine.id)
 		expect(
-			matchMergeEngine('settings/example.json', NO_CONFLICT_MERGE_ENGINES)?.id,
-		).toBe(jsonMergeEngine.id)
-		expect(
-			matchMergeEngine('notes/daily.md', NO_CONFLICT_MERGE_ENGINES)?.id,
-		).toBe(yjsTextMergeEngine.id)
-		expect(matchMergeEngine(undefined, NO_CONFLICT_MERGE_ENGINES)?.id).toBe(
-			yjsTextMergeEngine.id,
+			matchMergeEngine('.obsidian/community-plugins.json', '.obsidian')?.id,
+		).toBe(communityPluginsMergeEngine.id)
+		expect(matchMergeEngine('画布/草图-🎨.canvas', '.obsidian')?.id).toBe(
+			canvasMergeEngine.id,
 		)
-
-		expect(
-			matchMergeEngine(
-				'.agents/nutstore-sync/sessions/abc.json',
-				DIFF3_MERGE_ENGINES,
-			)?.id,
-		).toBe(chatSessionMergeEngine.id)
-		expect(
-			matchMergeEngine(
-				'.agents/nutstore-sync/chat-meta.json',
-				DIFF3_MERGE_ENGINES,
-			)?.id,
-		).toBe(chatMetaMergeEngine.id)
-		expect(
-			matchMergeEngine('settings/example.json', DIFF3_MERGE_ENGINES)?.id,
-		).toBe(diff3MergeEngine.id)
-		expect(matchMergeEngine('notes/daily.md', DIFF3_MERGE_ENGINES)?.id).toBe(
-			diff3MergeEngine.id,
+		expect(matchMergeEngine('settings/example.json', '.obsidian')?.id).toBe(
+			jsonMergeEngine.id,
 		)
-		expect(matchMergeEngine(undefined, DIFF3_MERGE_ENGINES)?.id).toBe(
-			diff3MergeEngine.id,
+		expect(matchMergeEngine('notes/daily.md', '.obsidian')?.id).toBe(
+			cleanTextMergeEngine.id,
 		)
+		expect(
+			matchMergeEngine('.obsidian/snippets/custom.css', '.obsidian')?.id,
+		).toBe(cleanTextMergeEngine.id)
+		expect(matchMergeEngine(undefined, '.obsidian')).toBeUndefined()
+		expect(
+			matchMergeEngine('.obsidian/plugins/ext/main.js', '.obsidian'),
+		).toBeUndefined()
+		expect(
+			matchMergeEngine('.obsidian/plugins/ext/manifest.json', '.obsidian'),
+		).toBeUndefined()
 
 		const customResult = resolveWithMergeRouter(
 			{
@@ -233,7 +227,7 @@ describe('chat session merge engine', () => {
 			'Original Title',
 		)
 
-		const result = resolveByDiff3Merge({
+		const result = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: true,
 			baseContentText: compact(base),
@@ -255,7 +249,34 @@ describe('chat session merge engine', () => {
 		).toEqual(['u1', 'a1', 'u2', 'u3'])
 	})
 
-	it('also routes NoConflictMerge so concurrent timeline appends are not dropped', async () => {
+	it('rejects a pre-current session schema at the sync boundary', () => {
+		const current = makeSessionPayload()
+		const released = {
+			session: {
+				id: 'session-1',
+				createdAt: 100,
+				updatedAt: 100,
+				fragments: [],
+				activeFragmentId: 'fragment-1',
+			},
+		}
+
+		const result = resolveAutoMerge({
+			filePath: sessionPath,
+			hasBase: false,
+			baseContentText: '',
+			localContentText: compact(released),
+			remoteContentText: compact(current),
+		})
+
+		expect(result).toEqual({
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: 'Local chat session is not in the current schema',
+		})
+	})
+
+	it('preserves concurrent timeline appends as intact turns', () => {
 		const m1 = makeMessage('u1', 'user', 'Base', 100)
 		const localTurn = [
 			makeMessage('u2', 'user', 'Local prompt', 200),
@@ -283,7 +304,7 @@ describe('chat session merge engine', () => {
 			},
 		})
 
-		const result = await resolveByIntelligentMerge({
+		const result = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: true,
 			baseContentText: compact(base),
@@ -359,7 +380,7 @@ describe('chat session merge engine', () => {
 			},
 		})
 
-		const result = resolveByDiff3Merge({
+		const result = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: true,
 			baseContentText: compact(base),
@@ -397,7 +418,7 @@ describe('chat session merge engine', () => {
 			},
 		})
 
-		const result = resolveByDiff3Merge({
+		const result = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: false,
 			baseContentText: '',
@@ -577,7 +598,7 @@ describe('chat session merge engine', () => {
 			},
 		})
 
-		const result = resolveByDiff3Merge({
+		const result = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: true,
 			baseContentText: compact(base),
@@ -604,7 +625,7 @@ describe('chat session merge engine', () => {
 	it('recovers when one side is corrupted and fails cleanly when both are corrupted', () => {
 		const valid = compact(makeSessionPayload({ updatedAt: 200 }, 'Valid'))
 
-		const localValid = resolveByDiff3Merge({
+		const localValid = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: false,
 			baseContentText: '',
@@ -613,7 +634,7 @@ describe('chat session merge engine', () => {
 		})
 		expect(localValid).toEqual({ success: true, mergedText: valid })
 
-		const remoteValid = resolveByDiff3Merge({
+		const remoteValid = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: false,
 			baseContentText: '',
@@ -622,7 +643,7 @@ describe('chat session merge engine', () => {
 		})
 		expect(remoteValid).toEqual({ success: true, mergedText: valid })
 
-		const bothInvalid = resolveByDiff3Merge({
+		const bothInvalid = resolveAutoMerge({
 			filePath: sessionPath,
 			hasBase: false,
 			baseContentText: '',
@@ -661,7 +682,7 @@ describe('chat meta merge engine', () => {
 			},
 		}
 
-		const result = resolveByDiff3Merge({
+		const result = resolveAutoMerge({
 			filePath: metaPath,
 			hasBase: true,
 			baseContentText: pretty(base),
@@ -707,7 +728,7 @@ describe('chat meta merge engine', () => {
 			},
 		}
 
-		const result = resolveByDiff3Merge({
+		const result = resolveAutoMerge({
 			filePath: metaPath,
 			hasBase: true,
 			baseContentText: pretty(base),
@@ -720,5 +741,67 @@ describe('chat meta merge engine', () => {
 		expect(parsed.orderedSessionIds).toEqual(['s2', 's3'])
 		expect(parsed.sessions.s1).toBeUndefined()
 		expect(parsed.activeSessionId).toBe('s2')
+	})
+
+	it('refuses to overwrite future chat session or meta schema versions on merge or migration', () => {
+		const futureSessionPath = '.agents/nutstore-sync/sessions/s-future.json'
+		const validV2 = pretty(makeSessionPayload())
+		const futureSessionWrapped = pretty({
+			title: '未来会话 🚀',
+			session: { schemaVersion: 3, id: 's-future', data: '中性内容' },
+		})
+		const futureSessionEnvelope = pretty({
+			schemaVersion: 3,
+			title: '新封装格式 🌟',
+			nodes: [],
+		})
+
+		for (const futureText of [futureSessionWrapped, futureSessionEnvelope]) {
+			const remoteFuture = resolveAutoMerge({
+				filePath: futureSessionPath,
+				hasBase: false,
+				baseContentText: '',
+				localContentText: validV2,
+				remoteContentText: futureText,
+			})
+			expect(remoteFuture.success).toBe(false)
+
+			const localFuture = resolveAutoMerge({
+				filePath: futureSessionPath,
+				hasBase: false,
+				baseContentText: '',
+				localContentText: futureText,
+				remoteContentText: validV2,
+			})
+			expect(localFuture.success).toBe(false)
+		}
+
+		const validMeta = pretty({
+			activeSessionId: 's1',
+			orderedSessionIds: ['s1'],
+			sessions: { s1: { title: '当前索引 🌱', createdAt: 1, updatedAt: 2 } },
+		})
+		const futureMeta = pretty({
+			schemaVersion: 2,
+			orderedSessionIds: ['s1'],
+			sessions: {},
+		})
+		expect(
+			resolveAutoMerge({
+				filePath: metaPath,
+				hasBase: false,
+				baseContentText: '',
+				localContentText: validMeta,
+				remoteContentText: futureMeta,
+			}).success,
+		).toBe(false)
+
+		expect(() =>
+			migrateChatSession({
+				schemaVersion: 3,
+				id: 'future-session-🚀',
+				updatedAt: 100,
+			}),
+		).toThrow(UnsupportedChatSchemaVersionError)
 	})
 })

@@ -7,7 +7,7 @@ import {
 	sanitizeDefaultSelections,
 	sanitizeProviders,
 } from '~/ai/catalog/config'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import ProvidersManagerModal from '~/components/ProvidersManagerModal'
 import McpServersManagerModal from '~/components/McpServersManagerModal'
 import i18n from '~/i18n'
@@ -56,10 +56,15 @@ export default class AISettings extends BaseSettings {
 				button
 					.setButtonText(i18n.t('settings.ai.providers.manage'))
 					.onClick(() => {
-						new ProvidersManagerModal(this.plugin, async () => {
-							await this.persist(false)
-							void this.display()
-						}).open()
+						const plugin = this.plugin
+						if (!plugin.ai.lifecycle.active) return
+						void plugin.ai.models.ensureInitialized().then(() => {
+							if (!plugin.ai.lifecycle.active) return
+							new ProvidersManagerModal(plugin, async () => {
+								await this.persist(false)
+								void this.display()
+							}).open()
+						})
 					})
 			})
 	}
@@ -174,7 +179,7 @@ export default class AISettings extends BaseSettings {
 				this.plugin.settings.ai.providers,
 				this.plugin.settings.ai.defaultModel,
 			)
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 			if (showNotice) {
 				new Notice(i18n.t('settings.ai.saved'))
 			}

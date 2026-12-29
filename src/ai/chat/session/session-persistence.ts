@@ -1,101 +1,36 @@
+import { isPersistedChatSession } from '~/migrations/versioned-types/chat-session'
 import { limitAsync } from 'es-toolkit'
-import type { ChatSession, LegacyChatSession } from '~/ai/chat/domain'
+import { fromUint8Array } from 'js-base64'
+import type { ChatSession } from '~/ai/chat/types'
+import type {
+	PersistedBinaryRecord,
+	PersistedBlobRecord,
+	PersistedChatSession,
+	PersistedUrlRecord,
+} from '~/migrations/versioned-types'
 
-// V1 (IndexedDB era) kept binary payloads as ArrayBuffers, which IndexedDB
-// stores natively but which cannot survive JSON.stringify (they degenerate into
-// numeric-indexed objects). V2 encodes every binary payload as a base64url
-// string so whole sessions can be persisted as plain JSON files. V1 marker
-// records AND bare ArrayBuffer/ArrayBufferView values are still accepted on
-// decode so legacy IndexedDB records can be decoded, migrated to the current
-// session schema, and encoded directly as final JSON snapshots.
-const BLOB_RECORD_MARKER_V1 = '__nutstore_chat_blob_v1'
 const BLOB_RECORD_MARKER_V2 = '__nutstore_chat_blob_v2'
 const URL_RECORD_MARKER = '__nutstore_chat_url_v1'
 const BINARY_RECORD_MARKER_V2 = '__nutstore_chat_binary_v2'
 
-interface PersistedBlobRecord {
-	[BLOB_RECORD_MARKER_V2]: true
-	type: string
-	data: string
-}
-
-interface LegacyPersistedBlobRecord {
-	[BLOB_RECORD_MARKER_V1]: true
-	type: string
-	data: ArrayBuffer
-}
-
-interface PersistedUrlRecord {
-	[URL_RECORD_MARKER]: true
-	href: string
-}
-
 /** Kinds emitted by current writes. Older V2 records may contain other views. */
 type PersistedBinaryKind = 'arraybuffer' | 'Uint8Array'
-
-interface PersistedBinaryRecord {
-	[BINARY_RECORD_MARKER_V2]: true
-	kind: string
-	data: string
-}
 
 type WritablePersistedBinaryRecord = Omit<PersistedBinaryRecord, 'kind'> & {
 	kind: PersistedBinaryKind
 }
 
-type LegacyViewConstructor = new (buffer: ArrayBuffer) => ArrayBufferView
+/**
+ * Blobs are immutable; caching their base64url encoding weakly turns repeated
+ * whole-session persists across long `apply_patch` conversations from O(k^2)
+ * Blob reads into O(k).
+ */
+const encodedBlobCache = new WeakMap<Blob, string>()
 
-const LEGACY_VIEW_CONSTRUCTORS: Record<string, LegacyViewConstructor> = {
-	Int8Array,
-	Uint8Array,
-	Uint8ClampedArray,
-	Int16Array,
-	Uint16Array,
-	Int32Array,
-	Uint32Array,
-	Float32Array,
-	Float64Array,
-}
+// Only views restored by the importer may be re-encoded as bytes.
+const importedViews = new WeakSet<ArrayBufferView>()
 
-if (typeof BigInt64Array !== 'undefined') {
-	LEGACY_VIEW_CONSTRUCTORS.BigInt64Array = BigInt64Array
-}
-if (typeof BigUint64Array !== 'undefined') {
-	LEGACY_VIEW_CONSTRUCTORS.BigUint64Array = BigUint64Array
-}
-
-type PersistedValue<T> = T extends Blob
-	? PersistedBlobRecord
-	: T extends URL
-		? PersistedUrlRecord
-		: T extends ArrayBuffer | Uint8Array
-			? PersistedBinaryRecord
-			: T extends readonly (infer Item)[]
-				? PersistedValue<Item>[]
-				: T extends object
-					? { [Key in keyof T]: PersistedValue<T[Key]> }
-					: T
-
-export type PersistedChatSession = PersistedValue<
-	ChatSession | LegacyChatSession
->
-
-/** A multiple of 3 keeps every chunk's base64 padding-free. */
-const BASE64_CHUNK_BYTES = 3 * 0x2000
-
-function arrayBufferToBase64Url(buffer: ArrayBuffer): string {
-	const bytes = new Uint8Array(buffer)
-	let base64 = ''
-	for (let offset = 0; offset < bytes.length; offset += BASE64_CHUNK_BYTES) {
-		const chunk = bytes.subarray(offset, offset + BASE64_CHUNK_BYTES)
-		base64 += btoa(String.fromCharCode(...chunk))
-			.replace(/\+/g, '-')
-			.replace(/\//g, '_')
-	}
-	return base64.replace(/=+$/g, '')
-}
-
-function base64UrlToArrayBuffer(value: string): ArrayBuffer {
+export function base64UrlToArrayBuffer(value: string): ArrayBuffer {
 	const base64 = value.replace(/-/g, '+').replace(/_/g, '/')
 	const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4)
 	const binary = atob(padded)
@@ -107,13 +42,6 @@ function base64UrlToArrayBuffer(value: string): ArrayBuffer {
 	return buffer
 }
 
-function viewBytes(view: Uint8Array): ArrayBuffer {
-	return view.buffer.slice(
-		view.byteOffset,
-		view.byteOffset + view.byteLength,
-	) as ArrayBuffer
-}
-
 function createBinaryRecord(
 	value: ArrayBuffer | Uint8Array,
 ): WritablePersistedBinaryRecord {
@@ -121,13 +49,13 @@ function createBinaryRecord(
 		return {
 			[BINARY_RECORD_MARKER_V2]: true,
 			kind: 'arraybuffer',
-			data: arrayBufferToBase64Url(value),
+			data: fromUint8Array(new Uint8Array(value), true),
 		}
 	}
 	return {
 		[BINARY_RECORD_MARKER_V2]: true,
 		kind: 'Uint8Array',
-		data: arrayBufferToBase64Url(viewBytes(value)),
+		data: fromUint8Array(value, true),
 	}
 }
 
@@ -141,20 +69,7 @@ function isPersistedBlobRecord(value: unknown): value is PersistedBlobRecord {
 	)
 }
 
-function isLegacyPersistedBlobRecord(
-	value: unknown,
-): value is LegacyPersistedBlobRecord {
-	return (
-		!!value &&
-		typeof value === 'object' &&
-		(value as Partial<LegacyPersistedBlobRecord>)[BLOB_RECORD_MARKER_V1] ===
-			true &&
-		typeof (value as Partial<LegacyPersistedBlobRecord>).type === 'string' &&
-		(value as Partial<LegacyPersistedBlobRecord>).data instanceof ArrayBuffer
-	)
-}
-
-function isPersistedBinaryRecord(
+export function isPersistedBinaryRecord(
 	value: unknown,
 ): value is PersistedBinaryRecord {
 	return (
@@ -187,12 +102,15 @@ interface BlobEncoding {
  */
 function encodeBlobs(value: unknown, blobs: BlobEncoding[]): unknown {
 	if (value instanceof Blob) {
+		const cached = encodedBlobCache.get(value)
 		const record: PersistedBlobRecord = {
 			[BLOB_RECORD_MARKER_V2]: true,
 			type: value.type,
-			data: '',
+			data: cached ?? '',
 		}
-		blobs.push({ blob: value, record })
+		if (cached === undefined) {
+			blobs.push({ blob: value, record })
+		}
 		return record
 	}
 	if (value instanceof URL) {
@@ -205,6 +123,10 @@ function encodeBlobs(value: unknown, blobs: BlobEncoding[]): unknown {
 		return createBinaryRecord(value)
 	}
 	if (ArrayBuffer.isView(value)) {
+		if (importedViews.has(value))
+			return createBinaryRecord(
+				new Uint8Array(value.buffer, value.byteOffset, value.byteLength),
+			)
 		throw new TypeError(
 			'Only ArrayBuffer and Uint8Array are supported in chat session persistence',
 		)
@@ -226,7 +148,9 @@ function encodeBlobs(value: unknown, blobs: BlobEncoding[]): unknown {
 
 /** Blob reads are memory-heavy; keep only a few buffers alive at once. */
 const encodeBlob = limitAsync(async ({ blob, record }: BlobEncoding) => {
-	record.data = arrayBufferToBase64Url(await blob.arrayBuffer())
+	const encoded = fromUint8Array(new Uint8Array(await blob.arrayBuffer()), true)
+	encodedBlobCache.set(blob, encoded)
+	record.data = encoded
 }, 3)
 
 function decodeBinaryRecord(
@@ -236,19 +160,8 @@ function decodeBinaryRecord(
 	if (value.kind === 'arraybuffer') {
 		return buffer
 	}
-	if (value.kind === 'dataview') {
-		return new DataView(buffer)
-	}
-	if (value.kind === 'Buffer' && typeof Buffer !== 'undefined') {
-		return Buffer.from(buffer)
-	}
-	const viewCtor = LEGACY_VIEW_CONSTRUCTORS[value.kind]
-	if (viewCtor) {
-		try {
-			return new viewCtor(buffer)
-		} catch {
-			/* Preserve the bytes when a legacy view constructor is unavailable. */
-		}
+	if (value.kind === 'Uint8Array') {
+		return new Uint8Array(buffer)
 	}
 	return buffer
 }
@@ -258,14 +171,25 @@ function decodeBinaryRecord(
  * produced a private graph, so replacing records in their parents avoids a
  * second copy of the whole session.
  */
-function decodeBlobs(value: unknown): unknown {
+export function decodeSessionValues(
+	value: unknown,
+	decodeAdditional?: (value: object) => unknown,
+): unknown {
+	if (decodeAdditional && value && typeof value === 'object') {
+		const decoded = decodeAdditional(value)
+		if (decoded !== undefined) {
+			if (ArrayBuffer.isView(decoded)) importedViews.add(decoded)
+			return decoded
+		}
+	}
 	if (isPersistedBlobRecord(value)) {
-		return new Blob([base64UrlToArrayBuffer(value.data)], {
+		const blob = new Blob([base64UrlToArrayBuffer(value.data)], {
 			type: value.type,
 		})
-	}
-	if (isLegacyPersistedBlobRecord(value)) {
-		return new Blob([value.data], { type: value.type })
+		if (/^[A-Za-z0-9_-]*$/.test(value.data)) {
+			encodedBlobCache.set(blob, value.data)
+		}
+		return blob
 	}
 	if (isPersistedBinaryRecord(value)) {
 		return decodeBinaryRecord(value)
@@ -275,7 +199,7 @@ function decodeBlobs(value: unknown): unknown {
 	}
 	if (Array.isArray(value)) {
 		for (let index = 0; index < value.length; index += 1) {
-			value[index] = decodeBlobs(value[index])
+			value[index] = decodeSessionValues(value[index], decodeAdditional)
 		}
 		return value
 	}
@@ -291,7 +215,7 @@ function decodeBlobs(value: unknown): unknown {
 
 	const record = value as Record<string, unknown>
 	for (const key of Object.keys(record)) {
-		const entry = decodeBlobs(record[key])
+		const entry = decodeSessionValues(record[key], decodeAdditional)
 		if (key === '__proto__') {
 			Object.defineProperty(record, key, {
 				value: entry,
@@ -310,8 +234,8 @@ function decodeBlobs(value: unknown): unknown {
  * A whole ChatSession is persisted as a plain JSON file. Nested Blob/File
  * values, ArrayBuffers and Uint8Arrays cannot survive JSON.stringify, so
  * every binary payload is base64url-encoded and restored at the session
- * boundary instead. V1 records are still accepted on decode for lossless
- * migration from IndexedDB storage.
+ * boundary instead. The migration service decodes pre-current records before
+ * the current session store starts.
  */
 export async function encodeChatSessionForStorage(
 	session: ChatSession,
@@ -319,7 +243,9 @@ export async function encodeChatSessionForStorage(
 	const blobs: BlobEncoding[] = []
 	const snapshot = encodeBlobs(session, blobs)
 	await Promise.all(blobs.map(encodeBlob))
-	return snapshot as PersistedChatSession
+	if (!isPersistedChatSession(snapshot))
+		throw new TypeError('Invalid chat session snapshot')
+	return snapshot
 }
 
 /**
@@ -328,6 +254,6 @@ export async function encodeChatSessionForStorage(
  */
 export function decodeChatSessionFromStorage(
 	stored: PersistedChatSession,
-): ChatSession | LegacyChatSession {
-	return decodeBlobs(stored) as ChatSession | LegacyChatSession
+): ChatSession {
+	return decodeSessionValues(stored) as ChatSession
 }

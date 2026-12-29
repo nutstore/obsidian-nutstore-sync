@@ -4,8 +4,8 @@ import {
 	copyUserContextItem,
 	formatUserContext,
 	getUserContextItemHash,
-	type UserContextItem,
 } from '~/ai/chat/context/user-context'
+import type { UserContextItem } from '~/migrations/versioned-types'
 import { toImageFilePart } from '~/ai/chat/messages/message-utils'
 import { MAX_INLINE_FILE_BYTES } from '~/ai/chat/prompts'
 import type { FilePart, TextPart } from 'ai'
@@ -22,7 +22,7 @@ export class UserContextManager {
 	) {}
 
 	addUserContext(item: UserContextItem) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) return
 		const runtime = this.runtimeStates.get(session.id)
 		const normalized = copyUserContextItem(item)
@@ -54,7 +54,7 @@ export class UserContextManager {
 	}
 
 	removeUserContext(index: number) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) return
 		const runtime = this.runtimeStates.get(session.id)
 		runtime.draft.userContext.splice(index, 1)
@@ -62,7 +62,7 @@ export class UserContextManager {
 	}
 
 	resolvePendingContextItem(id: string, replacement: UserContextItem | null) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) return
 		const runtime = this.runtimeStates.get(session.id)
 		const index = runtime.draft.userContext.findIndex(
@@ -91,7 +91,7 @@ export class UserContextManager {
 	}
 
 	updateInputDraft(text: string) {
-		const session = this.getLoadedActiveSession()
+		const session = this.state.loadedActiveSession
 		if (!session) return
 		const runtime = this.runtimeStates.get(session.id)
 		runtime.draft.text = text
@@ -202,11 +202,5 @@ export class UserContextManager {
 		return {
 			dedupedItems,
 		}
-	}
-
-	private getLoadedActiveSession() {
-		return this.state.activeSessionId
-			? this.state.loadedSessions.get(this.state.activeSessionId)
-			: undefined
 	}
 }

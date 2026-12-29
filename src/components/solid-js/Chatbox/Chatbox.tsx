@@ -47,8 +47,6 @@ import {
 } from './timeline-window'
 
 const INPUT_HEIGHT_STORAGE_KEY = 'nutstore-sync.chatbox.input-height'
-const LEGACY_INPUT_HEIGHT_STORAGE_KEY =
-	'nutstore-sync.chatbox.desktop-input-height'
 const RESIZER_HITBOX_HEIGHT = 10
 const COMPACT_LAYOUT_MAX_WIDTH = 768
 const SM_MAX_WIDTH = 640
@@ -339,18 +337,10 @@ function Chatbox(props: ChatboxProps) {
 		t('chatbox.ui.states.noModel')
 	function readStoredInputPaneHeight() {
 		try {
-			const raw = getViewWindow().localStorage.getItem(INPUT_HEIGHT_STORAGE_KEY)
-			if (raw) {
-				const value = Number(raw)
-				return Number.isFinite(value) ? value : undefined
-			}
-			const legacyRaw = getViewWindow().localStorage.getItem(
-				LEGACY_INPUT_HEIGHT_STORAGE_KEY,
-			)
-			if (!legacyRaw) {
-				return undefined
-			}
-			const value = Number(legacyRaw)
+			const storage = getViewWindow().localStorage
+			const raw = storage.getItem(INPUT_HEIGHT_STORAGE_KEY)
+			if (!raw) return undefined
+			const value = Number(raw)
 			return Number.isFinite(value) ? value : undefined
 		} catch {
 			return undefined
@@ -928,7 +918,7 @@ function Chatbox(props: ChatboxProps) {
 							<span class=":uno: i-lucide-history size-4 shrink-0" />
 						</button>
 						<div
-							class="ns-chatbox-session-title"
+							class=":uno: flex-1 min-w-0 truncate text-[var(--text-normal)] text-size-[var(--font-ui-small)] font-semibold tracking-[-0.01em]"
 							title={props.title || t('chatbox.newChat')}
 						>
 							{props.title || t('chatbox.newChat')}
@@ -944,13 +934,13 @@ function Chatbox(props: ChatboxProps) {
 									setHistoryOpen(false)
 								}}
 							>
-								<span class=":uno: i-lucide-sparkles size-3.5 shrink-0 ns-model-pill-icon" />
-								<span class="ns-model-pill-text">
+								<span class=":uno: i-lucide-sparkles size-3.5 shrink-0 text-[var(--interactive-accent)]" />
+								<span class=":uno: min-w-0 truncate">
 									{isSmallChatbox()
 										? compactModelPickerLabel()
 										: modelPickerLabel()}
 								</span>
-								<span class=":uno: i-lucide-chevron-down size-3 shrink-0 ns-model-pill-chevron" />
+								<span class=":uno: i-lucide-chevron-down size-3 shrink-0 opacity-65" />
 							</button>
 						</Show>
 					</div>
@@ -978,18 +968,21 @@ function Chatbox(props: ChatboxProps) {
 										isBusy()
 									}
 									fallback={
-										<div class="ns-chatbox-empty">
-											<div class="ns-chatbox-empty-card">
-												<div class="ns-chatbox-empty-badge" aria-hidden="true">
+										<div class=":uno: flex items-center justify-center h-full min-h-[180px] px-4 py-6">
+											<div class=":uno: flex flex-col items-center gap-2 max-w-[260px] text-center">
+												<div
+													class=":uno: ns-chatbox-empty-badge flex items-center justify-center w-11 h-11 mb-1 rounded-[var(--radius-l)]"
+													aria-hidden="true"
+												>
 													<span class=":uno: i-lucide-sparkles size-6 shrink-0" />
 												</div>
-												<div class="ns-chatbox-empty-title">
+												<div class=":uno: text-[var(--text-normal)] text-size-[var(--font-ui-medium)] font-semibold leading-[1.35] break-words">
 													{props.loading
 														? t('chatbox.ui.states.loading')
 														: props.title || t('chatbox.newChat')}
 												</div>
 												<Show when={!props.loading}>
-													<div class="ns-chatbox-empty-subtitle">
+													<div class=":uno: text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.5] break-words">
 														{t('chatbox.ui.states.empty')}
 													</div>
 												</Show>
@@ -1092,7 +1085,7 @@ function Chatbox(props: ChatboxProps) {
 									}
 								>
 									<div class="chatbox-context-header">
-										<div class="ns-composer-context-items">
+										<div class=":uno: ns-composer-context-items flex flex-1 gap-1.5 min-w-0 overflow-x-auto overscroll-x-contain">
 											<Show when={props.activeContextItems.length > 0}>
 												<ContextArea items={props.activeContextItems} />
 											</Show>
@@ -1162,7 +1155,7 @@ function Chatbox(props: ChatboxProps) {
 									<Show when={props.onWorkspaceHostChange}>
 										<div class="ns-workspace-slot" ref={workspaceHostEl} />
 									</Show>
-									<div class="ns-composer-tools">
+									<div class=":uno: flex flex-1 min-w-0 overflow-x-auto flex-nowrap items-center gap-1">
 										<button
 											class="ns-composer-tool-btn"
 											type="button"
@@ -1235,7 +1228,10 @@ function Chatbox(props: ChatboxProps) {
 			{/* History bottom sheet */}
 			<SessionHistorySheet
 				open={historyOpen()}
-				sessions={props.sessionHistory}
+				sessionIds={props.sessionHistory}
+				metadata={props.sessionHistoryMetadata}
+				onOpen={props.onOpenSessionHistory}
+				onLoadItems={props.onLoadSessionHistoryItems}
 				activeSessionId={props.activeSessionId}
 				activeSessionIsRunning={
 					props.runState !== 'idle' ||

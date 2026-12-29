@@ -32,14 +32,14 @@ export default class AIPreferencesSettings extends BaseSettings {
 						ChatboxLocation.Editor,
 						i18n.t('settings.ai.chatboxLocation.editor'),
 					)
-					.setValue(this.plugin.localSettings.ai.chatboxLocation)
+					.setValue(this.plugin.settings.ai.chatboxLocation)
 					.onChange(async (value) => {
 						const location = Object.values(ChatboxLocation).find(
 							(location) => String(location) === value,
 						)
 						if (!location) return
-						this.plugin.localSettings.ai.chatboxLocation = location
-						await this.plugin.settingsService.saveLocalSettings()
+						this.plugin.settings.ai.chatboxLocation = location
+						await this.plugin.settingsService.saveAiSettings()
 					}),
 			)
 
@@ -56,14 +56,14 @@ export default class AIPreferencesSettings extends BaseSettings {
 						SessionAppOpenMode.Manual,
 						i18n.t('settings.ai.sessionAppOpenMode.manual'),
 					)
-					.setValue(this.plugin.localSettings.ai.sessionAppOpenMode)
+					.setValue(this.plugin.settings.ai.sessionAppOpenMode)
 					.onChange(async (value) => {
 						const mode = Object.values(SessionAppOpenMode).find(
 							(mode) => String(mode) === value,
 						)
 						if (!mode) return
-						this.plugin.localSettings.ai.sessionAppOpenMode = mode
-						await this.plugin.settingsService.saveLocalSettings()
+						this.plugin.settings.ai.sessionAppOpenMode = mode
+						await this.plugin.settingsService.saveAiSettings()
 					}),
 			)
 	}

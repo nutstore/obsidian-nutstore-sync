@@ -1,4 +1,4 @@
-import { StatModel } from '~/model/stat.model'
+import type { StatModel } from '~/migrations/versioned-types'
 import { MaybePromise } from '~/utils/types'
 
 export interface FsWalkResult {

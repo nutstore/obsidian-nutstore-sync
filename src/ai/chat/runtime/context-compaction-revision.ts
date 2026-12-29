@@ -1,5 +1,8 @@
-import type { ChatSession } from '~/ai/chat/domain'
-import type { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
+import type { ChatSession } from '~/ai/chat/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 
 /** Immutable identity of the model and session settings used by compaction. */
 export function createContextCompactionRevision(

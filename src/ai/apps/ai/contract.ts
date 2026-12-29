@@ -6,7 +6,8 @@ import type {
 	ToolSet,
 } from 'ai'
 import * as z from 'zod/mini'
-import { jsonBytes, jsonValue, type JsonValue } from '../capabilities/kv'
+import { jsonBytes, jsonValue } from '../capabilities/kv'
+import type { JsonValue } from '~/migrations/versioned-types'
 
 /** The bridge carries JSON, never provider objects, credentials or executable schemas. */
 export type AppAIModel = { providerId: string; modelId: string }
@@ -257,6 +258,12 @@ export type AppAIEvent = {
 	| { chunk: AppAIStreamPart }
 	| { toolCall: { toolCallId: string; toolName: string; input: JsonValue } }
 )
+export interface AppAIDiagnosticDetail {
+	code: AppAIErrorCode
+	reason: string
+	toolName?: string
+	runId?: number
+}
 export interface AppAIExecution {
 	signal: AbortSignal
 	emit(chunk: AppAIStreamPart): void
@@ -265,6 +272,8 @@ export interface AppAIExecution {
 		input: JsonValue,
 		toolCallId: string,
 	): Promise<JsonValue>
+	/** Host-only, secret-free diagnostic details for `logs.jsonl` (never sent to the iframe). */
+	diagnose?: (detail: AppAIDiagnosticDetail) => void
 }
 export type AppAIHost = (
 	request: AppAIRequest,

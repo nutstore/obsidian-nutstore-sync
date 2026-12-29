@@ -14,7 +14,6 @@ import McpService from '~/services/mcp.service'
 import MemoryService from '~/services/memory.service'
 import ModelsPresetService from '~/services/models-preset.service'
 import NutstoreLlmGatewayService from '~/services/nutstore-llm-gateway.service'
-import AIConflictResolverService from '~/services/ai-conflict-resolver.service'
 import ChatboxView, { CHATBOX_VIEW_TYPE } from '~/views/chatbox.view'
 import {
 	MemoryEditorView,
@@ -34,7 +33,6 @@ export class AiModule {
 	gateway!: NutstoreLlmGatewayService
 	memory!: MemoryService
 	readonly models: ModelsPresetService
-	readonly conflicts: AIConflictResolverService
 	readonly lifecycle = new ModuleLifecycle(
 		(scope) => this.start(scope),
 		() => this.stop(),
@@ -42,7 +40,6 @@ export class AiModule {
 
 	constructor(private readonly plugin: NutstorePlugin) {
 		this.models = new ModelsPresetService(plugin)
-		this.conflicts = new AIConflictResolverService(plugin)
 	}
 
 	/** Host view factories live once; onOpen also gates restored workspace leaves. */
@@ -68,15 +65,18 @@ export class AiModule {
 		this.workspaces = new AppWorkspaces(
 			this.plugin.app,
 			scope,
-			createAppAIHost(() => this.plugin.settings.ai, scope),
+			createAppAIHost(
+				() => ({
+					providers: this.plugin.settings.ai.providers,
+					defaultModel: this.plugin.settings.ai.defaultModel,
+				}),
+				scope,
+			),
 		)
 		this.apps = this.workspaces.store
 		this.chat = new ChatService(this.plugin, scope)
 		this.observeProviderReadiness(scope)
 		new AppRibbonManager(this.plugin, scope, this.apps)
-		this.models.initializeFromLocalSettings()
-		this.conflicts.onload()
-		scope.register(() => this.conflicts.onunload())
 		const icon = createScopedRibbonIcon(
 			this.plugin,
 			CHATBOX_AI_ICON_ID,
@@ -120,7 +120,7 @@ export class AiModule {
 						i18n.language.startsWith('zh') ? '坚果云同步' : 'Nutstore Sync',
 					)
 					.setIcon('cloud')
-				item.setSubmenu()
+				item.setSubmenu?.()
 				item.submenu?.addItem((subItem) => {
 					subItem
 						.setTitle(i18n.t('chatbox.addToContext'))
@@ -202,7 +202,7 @@ export class AiModule {
 		const workspace = this.plugin.app.workspace
 		const inEditor =
 			!this.chat.isProviderReady() ||
-			this.plugin.localSettings.ai.chatboxLocation === ChatboxLocation.Editor
+			this.plugin.settings.ai.chatboxLocation === ChatboxLocation.Editor
 		const existing = workspace.getLeavesOfType(CHATBOX_VIEW_TYPE)
 		const leaf =
 			existing.find((leaf) => {

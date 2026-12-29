@@ -1,6 +1,19 @@
-import * as z from 'zod/mini'
+import {
+	appManifestSchema,
+	appStateSchema,
+	appPermissionsSchema,
+	appDataFileSchema,
+	type AppState,
+	type AppManifest,
+	type AppPermissions,
+} from '~/migrations/versioned-types/apps'
+import { uniq } from 'es-toolkit'
+
 import type { App } from 'obsidian'
 import { dirname } from 'path-browserify'
+import { type PermissionOperationSignature } from '~/ai/tools/file-operation'
+import { localJson } from '~/utils/local-json'
+import { LocalObjectStorage } from '~/storage'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import {
 	onLocalPathChanged,
@@ -12,32 +25,22 @@ import {
 	APP_DATA_FILE,
 	APP_LOG_FILE,
 	APP_MANIFEST_FILE,
+	APP_PERMISSIONS_FILE,
 	APP_ROOT_DIR,
 	APP_STATE_FILE,
 	appDirectoryPath,
 	appIdFromPath,
+	appPermissionsKey,
 } from './paths'
-import {
-	appManifestSchema,
-	emptyAppManifest,
-	type AppManifest,
-} from './manifest'
+import { emptyAppManifest } from './manifest'
 import type { AppLifecycleQueue, AppRemovalOptions } from './lifecycle'
 import {
-	appDataFileSchema,
 	changeKV,
 	validateKV,
 	type AppKV,
 	type KVChange,
 } from './capabilities/kv'
 
-export const appStateSchema = z.object({
-	schemaVersion: z.literal(1),
-	pinned: z.boolean(),
-	createdAt: z.number(),
-	updatedAt: z.number(),
-})
-export type AppState = z.infer<typeof appStateSchema>
 export interface SavedApp {
 	id: string
 	manifest: AppManifest
@@ -67,7 +70,7 @@ export class AppStore {
 	private unsubscribeLocalPaths?: () => void
 
 	constructor(
-		private readonly app: Pick<App, 'vault' | 'fileManager'>,
+		private readonly app: Pick<App, 'vault' | 'fileManager' | 'secretStorage'>,
 		private readonly lifecycle: AppLifecycleQueue,
 	) {}
 
@@ -78,10 +81,21 @@ export class AppStore {
 				const appId = appIdFromPath(path)
 				if (!appId) return
 				const normalized = path.replace(/^\/+/, '')
-				const relative = normalized.slice(`${APP_ROOT_DIR}/${appId}/`.length)
+				const segments = normalized.split('/')
+				const rootLength = APP_ROOT_DIR.split('/').length
+				if (segments[rootLength] !== appId) return
+				const relative = segments
+					.slice(rootLength + 1)
+					.join('/')
+					.toLowerCase()
 				// Only the App-root host files are silent; a nested source file
 				// that happens to share a host file name still reloads.
-				if (relative === APP_DATA_FILE || relative === APP_LOG_FILE) return
+				if (
+					relative === APP_DATA_FILE ||
+					relative === APP_LOG_FILE ||
+					relative === APP_PERMISSIONS_FILE
+				)
+					return
 				this.notify(appId)
 			})
 		}
@@ -210,6 +224,97 @@ export class AppStore {
 		})
 	}
 
+	private get objectStorage() {
+		return new LocalObjectStorage(this.app)
+	}
+
+	private permissionsState(id: string) {
+		return localJson(
+			this.objectStorage.plain,
+			appPermissionsKey(id),
+			(value): value is AppPermissions =>
+				appPermissionsSchema.safeParse(value).success,
+		)
+	}
+
+	private emptyPermissions(): AppPermissions {
+		return { schemaVersion: 1, autoApprovedOperations: [], updatedAt: 0 }
+	}
+
+	async readPermissions(id: string): Promise<AppPermissions> {
+		return this.lifecycle.run(id, () => this.readPermissionsNow(id))
+	}
+
+	private async readPermissionsNow(id: string): Promise<AppPermissions> {
+		if (!(await this.exists(id))) throw new Error(`App no longer exists: ${id}`)
+		const state = this.permissionsState(id)
+		const snapshot = await state.read()
+		if (snapshot.damaged) {
+			throw new Error(`Invalid App permissions: ${state.key}`)
+		}
+		if (!snapshot.value) {
+			return this.emptyPermissions()
+		}
+		return {
+			...snapshot.value,
+			autoApprovedOperations: uniq(snapshot.value.autoApprovedOperations),
+		}
+	}
+
+	async grantPermission(
+		id: string,
+		operation: PermissionOperationSignature,
+	): Promise<AppPermissions> {
+		return this.lifecycle.run(id, async () => {
+			const current = await this.readPermissionsNow(id)
+			if (current.autoApprovedOperations.includes(operation)) return current
+			const next: AppPermissions = {
+				schemaVersion: 1,
+				autoApprovedOperations: [...current.autoApprovedOperations, operation],
+				updatedAt: Date.now(),
+			}
+			await this.permissionsState(id).write(next)
+			return next
+		})
+	}
+
+	async revokePermission(
+		id: string,
+		operation: PermissionOperationSignature,
+	): Promise<AppPermissions> {
+		return this.lifecycle.run(id, async () => {
+			const current = await this.readPermissionsNow(id)
+			if (!current.autoApprovedOperations.includes(operation)) return current
+			const next: AppPermissions = {
+				schemaVersion: 1,
+				autoApprovedOperations: current.autoApprovedOperations.filter(
+					(item) => item !== operation,
+				),
+				updatedAt: Date.now(),
+			}
+			await this.permissionsState(id).write(next)
+			return next
+		})
+	}
+
+	async clearPermissions(id: string): Promise<AppPermissions> {
+		return this.lifecycle.run(id, async () => {
+			if (!(await this.exists(id)))
+				throw new Error(`App no longer exists: ${id}`)
+			const next: AppPermissions = {
+				schemaVersion: 1,
+				autoApprovedOperations: [],
+				updatedAt: Date.now(),
+			}
+			const state = this.permissionsState(id)
+			const snapshot = await state.read()
+			if (snapshot.value || snapshot.damaged) {
+				await state.write(next)
+			}
+			return next
+		})
+	}
+
 	async readKV(id: string): Promise<AppKV> {
 		const path = this.file(id, APP_DATA_FILE)
 		if (!(await this.app.vault.adapter.exists(path))) return {}
@@ -240,6 +345,14 @@ export class AppStore {
 				throw new Error(`ENOENT: App no longer exists: ${id}`)
 			}
 			await removeLocalPath(this.app, this.directory(id), true)
+			const removed = await this.objectStorage.plain.delete(
+				appPermissionsKey(id),
+			)
+			if (!removed.ok) {
+				throw new Error(
+					`Could not remove App permissions: ${removed.error.message}`,
+				)
+			}
 		})
 	}
 

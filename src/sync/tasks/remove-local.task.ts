@@ -17,9 +17,7 @@ export default class RemoveLocalTask extends BaseTask {
 		try {
 			const stat = await statVaultItem(this.vault, this.localPath)
 			if (!stat) {
-				return {
-					success: true,
-				} as const
+				return { success: true } as const
 			}
 			this.logger.info(`[RemoveLocal] ${this.localPath}`)
 			await removeLocalPath(

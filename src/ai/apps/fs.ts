@@ -7,6 +7,7 @@ import type { AppWorkspaceBinding } from './workspaces'
 import type { AppLifecycle } from './lifecycle'
 import {
 	APP_ROOT_DIR,
+	appDirectoryPath,
 	appIdFromPath,
 	isAppDirectoryPath,
 	isReservedAppPath,
@@ -57,6 +58,11 @@ export class AppFs extends ObsidianVaultFs {
 		const vaultPath = `${APP_ROOT_DIR}${normalized === '/' ? '' : normalized}`
 		const id = appIdFromPath(vaultPath)
 		if (!id || !isAppDirectoryPath(vaultPath)) return super.rm(path, options)
+		if (this.policy.readonlyApps && !this.policy.permissionGuard) {
+			throw new Error(
+				`EROFS: ${vaultPath} is managed by the App host and is read-only`,
+			)
+		}
 		if (!(await this.exists(normalized))) {
 			if (options?.force) return
 			throw new Error(`ENOENT: no such file or directory, remove '${path}'`)
@@ -67,7 +73,7 @@ export class AppFs extends ObsidianVaultFs {
 			throw new Error(`ENOTSUP: App lifecycle is unavailable, remove '${path}'`)
 		await this.policy.permissionGuard?.({
 			type: 'fs',
-			fs: { kind: 'delete', path: `/${vaultPath}` },
+			fs: { kind: 'delete', path: `/${appDirectoryPath(id)}` },
 		})
 		await this.policy.appLifecycle.remove(id, { force: options.force })
 	}

@@ -5,6 +5,7 @@ import {
 	enqueueUserSubmission,
 } from '~/ai/chat/runtime/master-turn-scheduler'
 import {
+	getSessionRunState,
 	isSessionExecutionPending,
 	RuntimeStates,
 } from '~/ai/chat/runtime/runtime-state'
@@ -13,25 +14,41 @@ describe('RuntimeStates', () => {
 	it('uses execution ownership rather than UI state to gate work', () => {
 		const state = new ChatState()
 		const runtime = new RuntimeStates(state).get('neutral-session-🌿')
-		runtime.runState = 'thinking'
-
 		expect(isSessionExecutionPending(runtime)).toBe(false)
 
-		runtime.processing = Promise.resolve()
+		runtime.worker = { kind: 'turn', work: Promise.resolve() }
 		expect(isSessionExecutionPending(runtime)).toBe(true)
-		runtime.processing = undefined
-
-		runtime.manualCompressionAbortController = new AbortController()
-		expect(isSessionExecutionPending(runtime)).toBe(true)
-		runtime.manualCompressionAbortController = undefined
+		expect(getSessionRunState(runtime)).toBe('idle')
+		runtime.worker = undefined
 
 		enqueueUserSubmission(runtime, {
 			text: '中性内容 🌿',
 			userContext: [],
 		})
 		expect(isSessionExecutionPending(runtime)).toBe(true)
+		expect(getSessionRunState(runtime)).toBe('idle')
 		claimNextTurn(runtime)
 		expect(isSessionExecutionPending(runtime)).toBe(true)
+		expect(getSessionRunState(runtime)).toBe('thinking')
+	})
+
+	it('aborts manual compression and clears its UI phase on rehydration', () => {
+		const states = new RuntimeStates(new ChatState())
+		const id = '会话 🌿'
+		const runtime = states.get(id)
+		const controller = new AbortController()
+		runtime.worker = {
+			kind: 'compression',
+			work: Promise.resolve(),
+			controller,
+		}
+		expect(isSessionExecutionPending(runtime)).toBe(true)
+		expect(getSessionRunState(runtime)).toBe('compressing')
+
+		states.resetExecution(id)
+		expect(controller.signal.aborted).toBe(true)
+		expect(isSessionExecutionPending(states.get(id))).toBe(false)
+		expect(getSessionRunState(states.get(id))).toBe('idle')
 	})
 
 	it('replaces execution while preserving the draft when a session is rehydrated', () => {
@@ -43,8 +60,6 @@ describe('RuntimeStates', () => {
 			userContext: [],
 		})
 		const active = claimNextTurn(runtime)!
-		const manualCompression = new AbortController()
-		runtime.manualCompressionAbortController = manualCompression
 		runtime.draft = {
 			text: '中性草稿 Hello 🌿',
 			userContext: [
@@ -61,7 +76,6 @@ describe('RuntimeStates', () => {
 		const replacement = runtimeStates.get('neutral-session')
 
 		expect(active.abortController.signal.aborted).toBe(true)
-		expect(manualCompression.signal.aborted).toBe(true)
 		expect(state.runtimeBySessionId.get('neutral-session')).toBe(replacement)
 		expect(replacement).not.toBe(runtime)
 		expect(replacement.scheduler.active).toBeUndefined()

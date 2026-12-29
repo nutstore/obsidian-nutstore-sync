@@ -2,11 +2,7 @@ import { Subject } from 'rxjs'
 import type { WebDAVTraversalProgress } from '~/utils/traverse-webdav'
 
 export type SyncPreparationPhase =
-	| 'checkingRemote'
-	| 'loadingState'
-	| 'traversingRemote'
-	| 'analyzing'
-	| 'savingCache'
+	'checkingRemote' | 'loadingState' | 'traversingRemote' | 'analyzing'
 
 export interface SyncPreparationProgress {
 	phase: SyncPreparationPhase

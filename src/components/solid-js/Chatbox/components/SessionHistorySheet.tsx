@@ -1,12 +1,16 @@
-import { For } from 'solid-js'
+import { createEffect, createMemo, For, onCleanup, untrack } from 'solid-js'
 import { Portal } from 'solid-js/web'
 import type { ChatboxProps } from '~/ai/chat/ui/types'
 import { t } from '../../i18n'
+import { createVirtualRows } from '../../virtual-rows'
 import { SessionHistoryItem } from './SessionHistoryItem'
 
 export function SessionHistorySheet(props: {
 	open: boolean
-	sessions: ChatboxProps['sessionHistory']
+	sessionIds: ChatboxProps['sessionHistory']
+	metadata: ChatboxProps['sessionHistoryMetadata']
+	onOpen: ChatboxProps['onOpenSessionHistory']
+	onLoadItems: ChatboxProps['onLoadSessionHistoryItems']
 	activeSessionId: string | undefined
 	activeSessionIsRunning: boolean
 	otherBusySessionIds: ChatboxProps['otherBusySessionIds']
@@ -18,13 +22,35 @@ export function SessionHistorySheet(props: {
 	onExportSession: (sessionId: string) => void
 	onDelete: (sessionId: string) => void
 }) {
-	const runningSessionIds = () =>
-		new Set([
-			...(props.activeSessionId && props.activeSessionIsRunning
-				? [props.activeSessionId]
-				: []),
-			...props.otherBusySessionIds,
-		])
+	let scrollElement: HTMLDivElement | undefined
+	const { rows, totalSize, measure } = createVirtualRows({
+		count: () => props.sessionIds.length,
+		estimateSize: 80,
+		scrollElement: () => scrollElement,
+	})
+	createEffect(() => {
+		if (props.open) untrack(props.onOpen)
+	})
+	createEffect(() => {
+		if (!props.open) return
+		const ids = rows().flatMap((row) => {
+			const id = props.sessionIds[row.index]
+			return id && !props.metadata.has(id) ? [id] : []
+		})
+		if (!ids.length) return
+		const loadItems = props.onLoadItems
+		const timer = window.setTimeout(() => loadItems(ids), 75)
+		onCleanup(() => window.clearTimeout(timer))
+	})
+	const runningSessionIds = createMemo(
+		() =>
+			new Set([
+				...(props.activeSessionId && props.activeSessionIsRunning
+					? [props.activeSessionId]
+					: []),
+				...props.otherBusySessionIds,
+			]),
+	)
 
 	return (
 		<Portal mount={props.mountEl}>
@@ -63,28 +89,42 @@ export function SessionHistorySheet(props: {
 						{t('chatbox.newChat')}
 					</button>
 				</div>
-				<div class=":uno: max-h-[65vh] overflow-auto p-3 scrollbar-default">
-					<div class=":uno: flex flex-col gap-2">
-						<For each={props.sessions}>
-							{(session) => (
-								<SessionHistoryItem
-									session={session}
-									isActive={session.id === props.activeSessionId}
-									isRunning={runningSessionIds().has(session.id)}
-									onSelect={(sessionId) => {
-										props.onSwitchSession(sessionId)
-										props.onClose()
-									}}
-									onExport={(sessionId) => {
-										props.onExportSession(sessionId)
-										props.onClose()
-									}}
-									onDelete={(sessionId) => {
-										props.onDelete(sessionId)
-										props.onClose()
-									}}
-								/>
-							)}
+				<div
+					class=":uno: max-h-[65vh] overflow-auto p-3 scrollbar-default"
+					ref={scrollElement}
+				>
+					<div class=":uno: relative" style={{ height: `${totalSize()}px` }}>
+						<For each={rows()}>
+							{(row) => {
+								const id = () => props.sessionIds[row.index]
+								return (
+									<div
+										class=":uno: absolute left-0 top-0 w-full pb-2"
+										data-index={row.index}
+										ref={measure}
+										style={{ transform: `translateY(${row.start}px)` }}
+									>
+										<SessionHistoryItem
+											sessionId={id()}
+											metadata={props.metadata.get(id())}
+											isActive={id() === props.activeSessionId}
+											isRunning={runningSessionIds().has(id())}
+											onSelect={(sessionId) => {
+												props.onSwitchSession(sessionId)
+												props.onClose()
+											}}
+											onExport={(sessionId) => {
+												props.onExportSession(sessionId)
+												props.onClose()
+											}}
+											onDelete={(sessionId) => {
+												props.onDelete(sessionId)
+												props.onClose()
+											}}
+										/>
+									</div>
+								)
+							}}
 						</For>
 					</div>
 				</div>

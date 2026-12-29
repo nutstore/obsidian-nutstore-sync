@@ -21,9 +21,11 @@ import {
 	createSelectedTextContextItem,
 	createVaultPathContextItem,
 	getUserContextItemHash,
-	type UserContextItem,
-	type SelectedTextContextItem,
 } from '~/ai/chat/context/user-context'
+import type {
+	SelectedTextContextItem,
+	UserContextItem,
+} from '~/migrations/versioned-types'
 import type { ChatboxController, ChatboxProps } from '~/ai/chat/ui/types'
 import i18n from '~/i18n'
 import logger from '~/utils/logger'
@@ -547,6 +549,11 @@ export default class ChatboxView extends ItemView {
 	}
 
 	async onOpen() {
+		if (!this.plugin.ai.lifecycle.active) {
+			this.leaf.detach()
+			return
+		}
+		await this.plugin.ai.models.ensureInitialized()
 		if (!this.plugin.ai.lifecycle.active) {
 			this.leaf.detach()
 			return

@@ -1,5 +1,5 @@
 import { dirname } from 'path-browserify'
-import { StatModel } from '~/model/stat.model'
+import type { StatModel } from '~/migrations/versioned-types'
 import isRoot from './is-root'
 
 /**

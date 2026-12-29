@@ -1,4 +1,4 @@
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 import { getSessionSubagents, isTerminalAgent } from '~/ai/chat/domain'
 import { removeIncompleteToolCalls } from '~/ai/chat/messages/ui-message'
 

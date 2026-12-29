@@ -2,3 +2,4 @@
 models-api.json
 CHANGELOG.md
 *.raw
+packages/sso-js/dist

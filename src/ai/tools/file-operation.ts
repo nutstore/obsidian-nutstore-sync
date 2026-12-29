@@ -1,14 +1,10 @@
-export const AI_FILE_OPERATIONS = [
-	'copy',
-	'delete',
-	'edit',
-	'mkdir',
-	'move',
-	'read',
-	'write',
-] as const
-
-export type AIFileOperation = (typeof AI_FILE_OPERATIONS)[number]
+import type { AIFileOperation } from '~/migrations/versioned-types/apps'
+export {
+	AI_FILE_OPERATIONS,
+	PERMISSION_OPERATION_SIGNATURES,
+	type AIFileOperation,
+	type PermissionOperationSignature,
+} from '~/migrations/versioned-types/apps'
 export type AISinglePathFileOperation = Exclude<
 	AIFileOperation,
 	'copy' | 'move'

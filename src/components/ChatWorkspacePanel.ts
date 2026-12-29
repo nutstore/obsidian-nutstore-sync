@@ -171,7 +171,7 @@ export class ChatWorkspacePanel {
 			sessionId &&
 			id &&
 			Platform.isDesktopApp &&
-			this.plugin.localSettings.ai.sessionAppOpenMode ===
+			this.plugin.settings.ai.sessionAppOpenMode ===
 				SessionAppOpenMode.Automatic
 		) {
 			// Restore the session's App once per entry. Workspace changes made

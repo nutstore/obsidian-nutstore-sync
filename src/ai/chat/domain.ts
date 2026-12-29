@@ -1,49 +1,6 @@
 import type { LanguageModelUsage } from 'ai'
-import type {
-	AppUIMessage,
-	ChatAgentState,
-	ChatTodoItem,
-	LegacyChatMessageRecord,
-} from '~/ai/chat/types'
-
-export interface ChatFragment {
-	id: string
-	createdAt: number
-	updatedAt: number
-	summary?: string
-	messages: LegacyChatMessageRecord[]
-	readVaultPaths?: string[]
-}
-
-interface ChatSessionBase {
-	id: string
-	createdAt: number
-	updatedAt: number
-	model?: { providerId: string; modelId: string }
-	systemPrompt?: string
-	/** MCP server names disabled for this session; undefined/empty means all enabled. */
-	disabledMcpServers?: string[]
-}
-
-export interface LegacyChatSession extends ChatSessionBase {
-	fragments: ChatFragment[]
-	activeFragmentId: string
-}
-
-export interface ChatSession extends ChatSessionBase {
-	schemaVersion: 2
-	subagents: { master: ChatAgentState }
-	/** Optional App workspace; the referenced App owns all executable code and data. */
-	appId?: string
-}
-
-export interface ChatSessionIndexItem {
-	id: string
-	title: string
-	createdAt: number
-	updatedAt: number
-	appId?: string
-}
+import type { AppUIMessage, ChatAgentState, ChatSession } from '~/ai/chat/types'
+import type { ChatTodoItem } from '~/migrations/versioned-types'
 
 export function resolveUsedContextTokens(usage?: LanguageModelUsage) {
 	if (!usage) return 0

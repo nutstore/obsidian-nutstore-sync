@@ -31,7 +31,7 @@ export default class InterfaceSettings extends BaseSettings {
 							isNil(value)
 						) {
 							this.plugin.settings.language = value || undefined
-							await this.plugin.settingsService.saveSettings()
+							await this.plugin.settingsService.saveSyncSettings()
 							await this.plugin.i18nService.update()
 							void this.settings.rerenderIfVisible()
 						}

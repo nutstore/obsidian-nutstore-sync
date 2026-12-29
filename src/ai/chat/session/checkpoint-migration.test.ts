@@ -1,11 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { AppUIMessage } from '~/ai/chat/types'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { AppUIMessage, ChatSession } from '~/ai/chat/types'
 import {
 	createEmptyMasterAgent,
 	selectContextTimeline,
 } from '~/ai/chat/messages/ui-message'
-import { migrateChatSession } from './session-migration'
+import { migrateChatSession } from '~/migrations/lsm/chat/session'
 import {
 	decodeChatSessionFromStorage,
 	encodeChatSessionForStorage,
@@ -43,7 +42,7 @@ function ids(timeline: AppUIMessage[]) {
 	return selectContextTimeline(timeline).map((value) => value.id)
 }
 
-describe('legacy checkpoint migration at session loading', () => {
+describe('v162 checkpoint migration at session loading', () => {
 	it('resolves nested counts before runtime selection without changing stored history', async () => {
 		const original = session([
 			message('请求-request-🌿'),
@@ -153,7 +152,7 @@ describe('legacy checkpoint migration at session loading', () => {
 						checkpoint('摘要-summary-🌿', count),
 					]),
 				),
-			).toThrow('Invalid legacy checkpoint turn count')
+			).toThrow('Invalid fragment checkpoint turn count')
 		},
 	)
 })

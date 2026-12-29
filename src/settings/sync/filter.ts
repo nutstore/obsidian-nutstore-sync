@@ -1,7 +1,7 @@
 import { App, Modal, Setting } from 'obsidian'
 import FilterEditorModal from '~/components/FilterEditorModal'
 import { getConfigDirPruningRule } from '~/utils/config-dir-rules'
-import type { GlobFilterRule } from '~/utils/glob-match'
+import type { GlobFilterRule } from '~/migrations/versioned-types'
 import i18n from '~/i18n'
 import BaseSettings from '../settings.base'
 
@@ -49,7 +49,7 @@ export default class FilterSettings extends BaseSettings {
 								async (confirmed) => {
 									if (confirmed) {
 										this.plugin.settings.configDirSyncMode = 'bookmarks'
-										await this.plugin.settingsService.saveSettings()
+										await this.plugin.settingsService.saveSyncSettings()
 									} else {
 										void this.display()
 									}
@@ -67,7 +67,7 @@ export default class FilterSettings extends BaseSettings {
 								async (confirmed) => {
 									if (confirmed) {
 										this.plugin.settings.configDirSyncMode = 'all'
-										await this.plugin.settingsService.saveSettings()
+										await this.plugin.settingsService.saveSyncSettings()
 									} else {
 										void this.display()
 									}
@@ -75,7 +75,7 @@ export default class FilterSettings extends BaseSettings {
 							).open()
 						} else {
 							this.plugin.settings.configDirSyncMode = value
-							await this.plugin.settingsService.saveSettings()
+							await this.plugin.settingsService.saveSyncSettings()
 						}
 					}),
 			)
@@ -97,7 +97,7 @@ export default class FilterSettings extends BaseSettings {
 						rules,
 						async (filters) => {
 							this.plugin.settings.filterRules.rules = filters
-							await this.plugin.settingsService.saveSettings()
+							await this.plugin.settingsService.saveSyncSettings()
 							void this.display()
 						},
 						getHighlightedRule,

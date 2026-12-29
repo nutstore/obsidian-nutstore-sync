@@ -20,7 +20,7 @@ export const postcssPlugin = {
 				contents: css,
 				loader: 'css',
 				watchFiles: [args.path, './uno.config.ts'],
-				resolveDir: args.pluginData?.resolveDir,
+				resolveDir: path.dirname(args.path),
 			}
 		})
 	},

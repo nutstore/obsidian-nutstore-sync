@@ -1,9 +1,8 @@
 import { DropdownComponent, Notice, Setting } from 'obsidian'
-import SelectRemoteBaseDirModal from '~/components/SelectRemoteBaseDirModal'
 import SyncPolicyModal from '~/components/SyncPolicyModal'
 import i18n from '~/i18n'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
-import { SyncMode, SyncPolicy } from '..'
+import { SyncPolicy } from '..'
 import BaseSettings from '../settings.base'
 
 /** Sync destination and rules that apply to every synchronization run. */
@@ -23,8 +22,6 @@ export default class SynchronizationSettings extends BaseSettings {
 			i18n.t('settings.confirmBeforeSync.desc'),
 			i18n.t('settings.confirmBeforeDeleteInAutoSync.name'),
 			i18n.t('settings.confirmBeforeDeleteInAutoSync.desc'),
-			i18n.t('settings.syncMode.name'),
-			i18n.t('settings.syncMode.desc'),
 		]
 	}
 
@@ -38,13 +35,18 @@ export default class SynchronizationSettings extends BaseSettings {
 				text
 					.setPlaceholder(i18n.t('settings.remoteDir.placeholder'))
 					.setValue(this.plugin.remoteBaseDir)
-					.onChange(async (value) => {
-						this.plugin.settings.remoteDir = value
-						await this.plugin.settingsService.saveSettings()
-					})
-				text.inputEl.addEventListener('blur', () => {
-					this.plugin.settings.remoteDir = this.plugin.remoteBaseDir
-					void this.display()
+
+				text.inputEl.addEventListener('change', () => {
+					const previous = this.plugin.settings.remoteDir
+					this.plugin.settings.remoteDir = text.getValue().trim()
+					text.setValue(this.plugin.remoteBaseDir)
+					void this.plugin.settingsService
+						.saveSyncSettings()
+						.catch((error: unknown) => {
+							this.plugin.settings.remoteDir = previous
+							text.setValue(this.plugin.remoteBaseDir)
+							new Notice(error instanceof Error ? error.message : String(error))
+						})
 				})
 			})
 			.addButton((button) => {
@@ -53,11 +55,7 @@ export default class SynchronizationSettings extends BaseSettings {
 						new Notice(i18n.t('sync.error.accountNotConfigured'))
 						return
 					}
-					new SelectRemoteBaseDirModal(this.app, this.plugin, async (path) => {
-						this.plugin.settings.remoteDir = path
-						await this.plugin.settingsService.saveSettings()
-						void this.display()
-					}).open()
+					this.plugin.sync.chooseFolder()
 				})
 			})
 
@@ -106,12 +104,8 @@ export default class SynchronizationSettings extends BaseSettings {
 			.addDropdown((dropdown) =>
 				dropdown
 					.addOption(
-						ConflictStrategy.NoConflictMerge,
-						i18n.t('settings.conflictStrategy.noConflictMerge'),
-					)
-					.addOption(
-						ConflictStrategy.Diff3,
-						i18n.t('settings.conflictStrategy.diff3'),
+						ConflictStrategy.NSConflict,
+						i18n.t('settings.conflictStrategy.nsConflict'),
 					)
 					.addOption(
 						ConflictStrategy.LocalPriority,
@@ -124,26 +118,12 @@ export default class SynchronizationSettings extends BaseSettings {
 					.setValue(this.plugin.settings.conflictStrategy)
 					.onChange(async (value) => {
 						this.plugin.settings.conflictStrategy = value as ConflictStrategy
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveSyncSettings()
 					}),
 			)
 
 		this.addConfirmationToggle('confirmBeforeSync')
 		this.addConfirmationToggle('confirmBeforeDeleteInAutoSync')
-
-		new Setting(this.containerEl)
-			.setName(i18n.t('settings.syncMode.name'))
-			.setDesc(i18n.t('settings.syncMode.desc'))
-			.addDropdown((dropdown) =>
-				dropdown
-					.addOption(SyncMode.STRICT, i18n.t('settings.syncMode.strict'))
-					.addOption(SyncMode.LOOSE, i18n.t('settings.syncMode.loose'))
-					.setValue(this.plugin.settings.syncMode)
-					.onChange(async (value) => {
-						this.plugin.settings.syncMode = value as SyncMode
-						await this.plugin.settingsService.saveSettings()
-					}),
-			)
 	}
 
 	private addConfirmationToggle(
@@ -155,7 +135,7 @@ export default class SynchronizationSettings extends BaseSettings {
 			.addToggle((toggle) =>
 				toggle.setValue(this.plugin.settings[key]).onChange(async (value) => {
 					this.plugin.settings[key] = value
-					await this.plugin.settingsService.saveSettings()
+					await this.plugin.settingsService.saveSyncSettings()
 				}),
 			)
 	}

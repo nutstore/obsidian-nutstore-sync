@@ -1,4 +1,5 @@
 import logger from '~/utils/logger'
+import type { SyncPolicy } from '~/migrations/versioned-types'
 
 type LogMethod = (messageOrData?: unknown, ...args: unknown[]) => void
 
@@ -10,18 +11,12 @@ export type SyncLogger = {
 }
 
 type SyncTriggerMode = 'manual_sync' | 'auto_sync'
-type SyncPolicyValue =
-	| 'two-way'
-	| 'send-only'
-	| 'send-only-override-changes'
-	| 'receive-only'
-	| 'receive-only-revert-local-changes'
 
 export function getSyncTriggerLabel(mode: SyncTriggerMode): 'Manual' | 'Auto' {
 	return mode === 'manual_sync' ? 'Manual' : 'Auto'
 }
 
-export function getSyncPolicyLabel(policy: SyncPolicyValue): string {
+export function getSyncPolicyLabel(policy: SyncPolicy): string {
 	switch (policy) {
 		case 'send-only':
 			return 'SendOnly'
@@ -39,7 +34,7 @@ export function getSyncPolicyLabel(policy: SyncPolicyValue): string {
 
 export function formatSyncLogPrefix(input: {
 	mode: SyncTriggerMode
-	policy: SyncPolicyValue
+	policy: SyncPolicy
 }): string {
 	return `[[${getSyncTriggerLabel(input.mode)}][${getSyncPolicyLabel(input.policy)}]]`
 }

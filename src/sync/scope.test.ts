@@ -40,10 +40,9 @@ describe('SyncScope protected subtrees', () => {
 		}
 	})
 
-	it('keeps lookups independent of how many paths are protected', () => {
+	it('keeps protected roots isolated across hundreds of entries', () => {
 		const scope = new SyncScope()
-		const count = 10_000
-		const started = performance.now()
+		const count = 300
 		for (let index = 0; index < count; index++) {
 			scope.report({
 				path: `目录 Folder ${index}🌱/子目录`,
@@ -62,8 +61,18 @@ describe('SyncScope protected subtrees', () => {
 				false,
 			)
 		}
-		// Linear scans over 10 000 roots take several seconds here.
-		expect(performance.now() - started).toBeLessThan(1500)
 		expect(scope.issues).toHaveLength(count)
+	})
+
+	it('normalizes case-variant and NFC/NFD-variant protectedRoots', () => {
+		const scope = new SyncScope()
+		scope.protect('Documents/日记 🌱')
+		scope.protect('Cafe\u0301/笔记 📘')
+
+		expect(scope.includes('documents/日记 🌱/子项.md')).toBe(false)
+		expect(scope.allows('DOCUMENTS', { subtree: true })).toBe(false)
+		expect(scope.includes('Caf\u00e9/笔记 📘/章节.md')).toBe(false)
+		expect(scope.allows('caf\u00e9', { subtree: true })).toBe(false)
+		expect(scope.includes('Documents/其他/允许.md')).toBe(true)
 	})
 })

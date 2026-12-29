@@ -1,9 +1,10 @@
 import { parse as bytesParse } from 'bytes-iec'
 import { clamp, isNil, isNumber } from 'es-toolkit/compat'
 import i18n from '~/i18n'
-import type { NutstoreSettings } from '~/settings'
+import type { NutstoreSettings } from '~/settings/types'
+import type { GlobFilterRule } from '~/migrations/versioned-types'
+import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
 import { normalizeByteSizeInput } from '~/utils/download-chunk-size'
-import type { GlobFilterRule } from '~/utils/glob-match'
 import GlobMatch, { isVoidGlobMatchOptions } from '~/utils/glob-match'
 
 /**
@@ -29,7 +30,6 @@ export type SettingsWhitelistFile = {
 	realtimeSync?: boolean
 	confirmBeforeSync?: boolean
 	confirmBeforeDeleteInAutoSync?: boolean
-	syncMode?: NutstoreSettings['syncMode']
 	conflictStrategy?: NutstoreSettings['conflictStrategy']
 	configDirSyncMode?: 'none' | 'bookmarks' | 'all'
 	language?: 'zh' | 'en' | ''
@@ -43,7 +43,6 @@ export type NormalizedSettingsPatch = {
 	realtimeSync?: boolean
 	confirmBeforeSync?: boolean
 	confirmBeforeDeleteInAutoSync?: boolean
-	syncMode?: NutstoreSettings['syncMode']
 	conflictStrategy?: NutstoreSettings['conflictStrategy']
 	configDirSyncMode?: 'none' | 'bookmarks' | 'all'
 	language?: 'zh' | 'en' | ''
@@ -78,9 +77,6 @@ export function applyNormalizedSettingsPatch(
 	if (patch.confirmBeforeDeleteInAutoSync !== undefined) {
 		settings.confirmBeforeDeleteInAutoSync = patch.confirmBeforeDeleteInAutoSync
 	}
-	if (patch.syncMode !== undefined) {
-		settings.syncMode = patch.syncMode
-	}
 	if (patch.conflictStrategy !== undefined) {
 		settings.conflictStrategy = patch.conflictStrategy
 	}
@@ -98,13 +94,7 @@ const MAX_BYTES = bytesParse(MAX_FILE_SIZE, { mode: 'jedec' })!
 const MAX_FILTER_RULES = 200
 const MAX_SECONDS = 86400
 
-const CONFLICT_STRATEGIES = new Set<string>([
-	'no-conflict-merge',
-	'diff3',
-	'local-priority',
-	'server-priority',
-])
-const SYNC_MODES = new Set<string>(['strict', 'loose'])
+const CONFLICT_STRATEGIES = new Set<string>(Object.values(ConflictStrategy))
 const CONFIG_DIR_SYNC_MODES = new Set<string>(['none', 'bookmarks', 'all'])
 const LANGUAGES = new Set<string>(['zh', 'en', ''])
 const FILTER_RULE_TYPES = new Set<string>(['include', 'exclude'])
@@ -117,7 +107,6 @@ const WHITELIST_KEYS = new Set([
 	'realtimeSync',
 	'confirmBeforeSync',
 	'confirmBeforeDeleteInAutoSync',
-	'syncMode',
 	'conflictStrategy',
 	'configDirSyncMode',
 	'language',
@@ -366,18 +355,6 @@ export function parseSettingsWhitelistJson(text: string): SettingsParseResult {
 		}
 		;(patch as Record<string, unknown>)[key] = boolean!
 	}
-	if (!isNil(parsed.syncMode)) {
-		const { value, error } = parseEnum(
-			'syncMode',
-			parsed.syncMode,
-			SYNC_MODES,
-			"'strict' or 'loose'",
-		)
-		if (error) {
-			return { ok: false, error }
-		}
-		patch.syncMode = value as NutstoreSettings['syncMode']
-	}
 	if (!isNil(parsed.conflictStrategy)) {
 		const { value, error } = parseEnum(
 			'conflictStrategy',
@@ -443,7 +420,6 @@ export function serializeSettingsWhitelist(settings: NutstoreSettings): string {
 		realtimeSync: settings.realtimeSync,
 		confirmBeforeSync: settings.confirmBeforeSync,
 		confirmBeforeDeleteInAutoSync: settings.confirmBeforeDeleteInAutoSync,
-		syncMode: settings.syncMode,
 		conflictStrategy: settings.conflictStrategy,
 		configDirSyncMode: settings.configDirSyncMode ?? 'none',
 		language: settings.language ?? '',
@@ -531,9 +507,6 @@ export function getChangedSettingsPatch(
 	) {
 		changes.confirmBeforeDeleteInAutoSync = patch.confirmBeforeDeleteInAutoSync
 	}
-	if (patch.syncMode !== undefined && patch.syncMode !== settings.syncMode) {
-		changes.syncMode = patch.syncMode
-	}
 	if (
 		patch.conflictStrategy !== undefined &&
 		patch.conflictStrategy !== settings.conflictStrategy
@@ -610,11 +583,6 @@ export function describeSettingsPatch(
 	if (patch.confirmBeforeDeleteInAutoSync !== undefined) {
 		lines.push(
 			`${i18n.t('aiPermission.settings.fields.confirmBeforeDeleteInAutoSync.name')}: ${i18n.t(patch.confirmBeforeDeleteInAutoSync ? 'aiPermission.settings.on' : 'aiPermission.settings.off')}`,
-		)
-	}
-	if (patch.syncMode !== undefined) {
-		lines.push(
-			`${i18n.t('aiPermission.settings.fields.syncMode.name')}: ${patch.syncMode}`,
 		)
 	}
 	if (patch.conflictStrategy !== undefined) {

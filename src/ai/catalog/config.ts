@@ -1,6 +1,10 @@
 import * as z from 'zod/mini'
 import logger from '~/utils/logger'
 import {
+	aiProviderDefinitionsSchema,
+	aiProviderInputsSchema,
+} from '~/migrations/versioned-types/providers'
+import type {
 	AIModelConfig,
 	AIModelConfigs,
 	AIModelInput,
@@ -9,11 +13,9 @@ import {
 	AIProviderConfigs,
 	AIProviderDefinition,
 	AIProviderDefinitions,
-	aiProviderDefinitionsSchema,
 	AIProviderInput,
-	aiProviderInputsSchema,
-} from '../core/types'
-import modelsApiJson from '../models-api.json'
+} from '~/migrations/versioned-types'
+import loadModelsApiJson from '../models-api.json?lazy'
 
 const DEFAULT_NPM_PACKAGE = '@ai-sdk/openai-compatible'
 
@@ -211,7 +213,7 @@ export function getPresetProviders(): AIProviderDefinitions {
 	if (_presetProviders) {
 		return _presetProviders
 	}
-	const parsed = aiProviderDefinitionsSchema.safeParse(modelsApiJson)
+	const parsed = aiProviderDefinitionsSchema.safeParse(loadModelsApiJson())
 	if (!parsed.success) {
 		throw new Error(
 			`Invalid preset AI providers: ${formatSchemaIssues(parsed.error)}`,

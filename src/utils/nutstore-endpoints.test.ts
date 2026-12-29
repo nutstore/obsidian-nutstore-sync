@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
 	NutstoreBaseUrlValidationError,
-	isValidNutstoreBaseUrl,
 	normalizeNutstoreBaseUrl,
 } from './nutstore-endpoints'
 
@@ -145,6 +144,12 @@ describe('normalizeNutstoreBaseUrl', () => {
 		['jianguoyun.com:abc', false],
 		['dav', false],
 	])('reports validity for %s', (input, expected) => {
-		expect(isValidNutstoreBaseUrl(input)).toBe(expected)
+		if (expected) {
+			expect(() => normalizeNutstoreBaseUrl(input)).not.toThrow()
+		} else {
+			expect(() => normalizeNutstoreBaseUrl(input)).toThrow(
+				NutstoreBaseUrlValidationError,
+			)
+		}
 	})
 })

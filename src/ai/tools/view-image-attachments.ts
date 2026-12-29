@@ -6,20 +6,20 @@ export interface ViewImageAttachmentRegistry {
 }
 
 export class InMemoryViewImageAttachmentRegistry implements ViewImageAttachmentRegistry {
-	private attachments = new Map<string, FilePart>()
-	private injectedToolCallIds = new Set<string>()
+	// null marks an injected call without retaining its image bytes.
+	private readonly attachments = new Map<string, FilePart | null>()
 
 	register(toolCallId: string, file: FilePart) {
-		this.attachments.set(toolCallId, file)
+		if (this.attachments.get(toolCallId) !== null)
+			this.attachments.set(toolCallId, file)
 	}
 
 	takeUninjected(toolCalls: ReadonlyArray<{ toolCallId: string }>) {
 		const files: FilePart[] = []
-		for (const toolCall of toolCalls) {
-			if (this.injectedToolCallIds.has(toolCall.toolCallId)) continue
-			const file = this.attachments.get(toolCall.toolCallId)
+		for (const { toolCallId } of toolCalls) {
+			const file = this.attachments.get(toolCallId)
 			if (!file) continue
-			this.injectedToolCallIds.add(toolCall.toolCallId)
+			this.attachments.set(toolCallId, null)
 			files.push(file)
 		}
 		return files

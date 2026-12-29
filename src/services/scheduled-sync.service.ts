@@ -1,16 +1,16 @@
-import type { ModuleScope } from '~/modules/lifecycle'
 import { clamp } from 'es-toolkit/compat'
 import { SyncStartMode } from '~/sync'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
 import type SyncExecutorService from './sync-executor.service'
 
+type Schedule =
+	| { kind: 'startup'; seconds: number; timer: number }
+	| { kind: 'interval'; seconds: number; timer: number }
+	| { kind: 'disabled' }
+
 export default class ScheduledSyncService extends BaseService {
-	private autoSyncTimer: number | null = null
-	private startupSyncTimer: number | null = null
-	private startupSyncCompleted = false
-	private scope?: ModuleScope
-	private scheduleKey = ''
+	private schedule?: Schedule
 
 	constructor(
 		private plugin: NutstorePlugin,
@@ -19,108 +19,71 @@ export default class ScheduledSyncService extends BaseService {
 		super()
 	}
 
-	override async onload() {
-		await this.start()
-	}
-
-	async start() {
-		this.scope = this.plugin.sync.lifecycle.scope
-		this.scheduleKey = this.getScheduleKey()
-		this.stopTimer()
-		this.clearStartupTimer()
-		this.startupSyncCompleted = false
-		const scope = this.scope
+	override onload() {
+		this.clearSchedule()
+		const { signal } = this.plugin.sync.lifecycle.scope
 		this.plugin.app.workspace.onLayoutReady(() => {
-			if (scope.signal.aborted || this.scope !== scope) return
-			this.scheduleKey = this.getScheduleKey()
-			void this.scheduleStartupOrInterval()
+			if (!signal.aborted) this.scheduleNext(true)
 		})
 	}
 
-	private startTimer(intervalSeconds: number) {
-		if (!this.scope || this.scope.signal.aborted) return
-		const scope = this.scope
-		this.stopTimer()
-
-		const intervalMs = intervalSeconds * 1000
-		const clampedIntervalMs = clamp(intervalMs, 0, 2 ** 31 - 1)
-
-		if (clampedIntervalMs > 0) {
-			this.autoSyncTimer = window.setInterval(() => {
-				if (scope.signal.aborted) return
-				void this.syncExecutor.executeSync({
-					mode: SyncStartMode.AUTO_SYNC,
-				})
-			}, clampedIntervalMs)
-		}
+	updateInterval() {
+		// Before layout readiness and during startup sync, the next callback
+		// reads the latest settings. There is no timer to reschedule yet.
+		if (!this.schedule || !this.plugin.sync.lifecycle.active) return
+		this.scheduleNext(this.schedule.kind === 'startup')
 	}
 
-	private clearStartupTimer() {
-		if (this.startupSyncTimer !== null) {
-			window.clearTimeout(this.startupSyncTimer)
-			this.startupSyncTimer = null
-		}
-	}
-
-	private async scheduleStartupOrInterval() {
-		if (!this.scope || this.scope.signal.aborted) return
-		if (!this.plugin.app.workspace.layoutReady) return
-		const scope = this.scope
-		const settings = this.plugin.settings
-
-		if (!this.startupSyncCompleted && settings.startupSyncDelaySeconds > 0) {
-			this.startupSyncTimer = window.setTimeout(() => {
-				if (scope.signal.aborted) return
-				this.startupSyncTimer = null
-				this.startupSyncCompleted = true
-				void (async () => {
-					try {
-						await this.syncExecutor.executeSync({
-							mode: SyncStartMode.AUTO_SYNC,
-						})
-					} finally {
-						if (!scope.signal.aborted)
-							this.startTimer(this.plugin.settings.autoSyncIntervalSeconds)
-					}
-				})()
-			}, settings.startupSyncDelaySeconds * 1000)
+	private scheduleNext(startup: boolean) {
+		const { startupSyncDelaySeconds, autoSyncIntervalSeconds } =
+			this.plugin.settings
+		if (!this.plugin.isAccountConfigured() || !this.plugin.remoteBaseDir) {
+			this.clearSchedule()
+			this.schedule = { kind: 'disabled' }
 			return
 		}
-
-		this.startupSyncCompleted = true
-		this.startTimer(settings.autoSyncIntervalSeconds)
-	}
-
-	private stopTimer() {
-		if (this.autoSyncTimer !== null) {
-			window.clearInterval(this.autoSyncTimer)
-			this.autoSyncTimer = null
-		}
-	}
-
-	private getScheduleKey() {
-		return `${this.plugin.settings.startupSyncDelaySeconds}:${this.plugin.settings.autoSyncIntervalSeconds}`
-	}
-
-	async updateInterval() {
-		if (!this.scope || this.scope.signal.aborted) return
-		if (!this.plugin.app.workspace.layoutReady) return
-		const key = this.getScheduleKey()
-		if (key === this.scheduleKey) return
-		this.scheduleKey = key
-		this.stopTimer()
-		if (!this.startupSyncCompleted) {
-			this.clearStartupTimer()
-			await this.scheduleStartupOrInterval()
+		const kind = startup && startupSyncDelaySeconds > 0 ? 'startup' : 'interval'
+		const seconds =
+			kind === 'startup' ? startupSyncDelaySeconds : autoSyncIntervalSeconds
+		if (this.schedule?.kind === kind && this.schedule.seconds === seconds)
 			return
+		this.clearSchedule()
+		const delay = clamp(seconds * 1000, 0, 2 ** 31 - 1)
+		const { signal } = this.plugin.sync.lifecycle.scope
+		if (!(delay > 0)) {
+			this.schedule = { kind: 'disabled' }
+		} else if (kind === 'startup') {
+			const timer = window.setTimeout(() => {
+				if (signal.aborted) return
+				this.schedule = undefined
+				void this.syncExecutor
+					.executeSync({ mode: SyncStartMode.AUTO_SYNC, scheduled: true })
+					.finally(() => {
+						if (!signal.aborted) this.scheduleNext(false)
+					})
+			}, delay)
+			this.schedule = { kind, seconds, timer }
+		} else {
+			const timer = window.setInterval(() => {
+				if (!signal.aborted)
+					void this.syncExecutor.executeSync({
+						mode: SyncStartMode.AUTO_SYNC,
+						scheduled: true,
+					})
+			}, delay)
+			this.schedule = { kind, seconds, timer }
 		}
+	}
 
-		this.startTimer(this.plugin.settings.autoSyncIntervalSeconds)
+	private clearSchedule() {
+		if (this.schedule?.kind === 'startup')
+			window.clearTimeout(this.schedule.timer)
+		if (this.schedule?.kind === 'interval')
+			window.clearInterval(this.schedule.timer)
+		this.schedule = undefined
 	}
 
 	override onunload() {
-		this.stopTimer()
-		this.clearStartupTimer()
-		this.scope = undefined
+		this.clearSchedule()
 	}
 }

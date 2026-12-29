@@ -8,7 +8,7 @@ import {
 	listModels,
 	listProviders,
 } from '~/ai/catalog/config'
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import { getProviderDefaultBaseURL } from '~/ai/providers/defaults'
 import { CHATBOX_AI_ICON_ID } from '~/assets/icons/obsidian-nutstore-ai-icon'
 import { NUTSTORE_LLM_GATEWAY_PROVIDER_ID } from '~/consts'
@@ -107,12 +107,12 @@ export default class ProvidersManagerModal extends Modal {
 		this.contentEl.empty()
 
 		const body = this.contentEl.createEl('main', {
-			cls: `${MODAL_CLASS}__body`,
+			cls: `:uno: ${MODAL_CLASS}__body pb-2`,
 		})
 		this.renderToolbar(body)
 
 		const list = body.createDiv({
-			cls: `${MODAL_CLASS}__provider-list`,
+			cls: ':uno: flex flex-col gap-2 min-w-0',
 		})
 
 		this.renderNutstoreGatewayCard(list)
@@ -132,22 +132,22 @@ export default class ProvidersManagerModal extends Modal {
 
 	private renderToolbar(body: HTMLElement) {
 		const toolbar = body.createDiv({
-			cls: `${MODAL_CLASS}__toolbar`,
+			cls: `:uno: ${MODAL_CLASS}__toolbar flex items-center justify-between gap-3.5 mb-2.5`,
 		})
 		const heading = toolbar.createDiv({
-			cls: `${MODAL_CLASS}__toolbar-heading`,
+			cls: ':uno: flex items-baseline flex-wrap gap-2 min-w-0',
 		})
 		heading.createEl('h3', {
-			cls: `${MODAL_CLASS}__section-title`,
+			cls: ':uno: m-0 text-size-[var(--font-ui-small)] font-semibold leading-[1.35]',
 			text: i18n.t('settings.ai.providers.services'),
 		})
 		heading.createSpan({
-			cls: `${MODAL_CLASS}__section-hint`,
+			cls: `:uno: ${MODAL_CLASS}__section-hint text-[var(--text-faint)] text-[11px] leading-[1.35]`,
 			text: i18n.t('settings.ai.providers.servicesHint'),
 		})
 
 		const actions = toolbar.createDiv({
-			cls: `${MODAL_CLASS}__toolbar-actions`,
+			cls: `:uno: ${MODAL_CLASS}__toolbar-actions shrink-0 flex items-center justify-end gap-1.75 min-w-0`,
 		})
 		this.renderPresetModelsRefreshButton(actions)
 		this.createActionButton(actions, {
@@ -313,13 +313,13 @@ export default class ProvidersManagerModal extends Modal {
 		if (options.icon) setIcon(icon, options.icon)
 
 		const copy = cardEl.createDiv({
-			cls: `${MODAL_CLASS}__provider-copy`,
+			cls: ':uno: min-w-0',
 		})
 		const titleRow = copy.createDiv({
-			cls: `${MODAL_CLASS}__provider-title-row`,
+			cls: ':uno: flex items-center flex-wrap gap-1.75 min-w-0',
 		})
 		titleRow.createEl('h4', {
-			cls: `${MODAL_CLASS}__provider-title`,
+			cls: ':uno: min-w-0 m-0 truncate text-size-[var(--font-ui-small)] font-semibold tracking-[-0.01em] leading-[1.35]',
 			text: options.title,
 		})
 		if (options.badge) {
@@ -329,18 +329,18 @@ export default class ProvidersManagerModal extends Modal {
 			})
 		}
 		copy.createEl('p', {
-			cls: `${MODAL_CLASS}__provider-description`,
+			cls: ':uno: mt-[3px] mb-0 text-[var(--text-muted)] text-[11px] leading-[1.45] break-words',
 			text: options.description,
 		})
 		if (options.hint) {
 			copy.createEl('p', {
-				cls: `${MODAL_CLASS}__provider-hint`,
+				cls: ':uno: mt-[3px] mb-0 text-[var(--interactive-accent)] text-[11px] leading-[1.45] break-words',
 				text: options.hint,
 			})
 		}
 
 		const actionsEl = cardEl.createDiv({
-			cls: `${MODAL_CLASS}__provider-actions`,
+			cls: `:uno: ${MODAL_CLASS}__provider-actions flex items-center justify-end gap-1.75 min-w-0`,
 		})
 		return { cardEl, actionsEl }
 	}

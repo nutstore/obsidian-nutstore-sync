@@ -1,6 +1,15 @@
 import type { ModuleScope } from '~/modules/lifecycle'
 import { guardIO } from '~/modules/guard-io'
-import { LlmGatewayClient } from '@nutstore/sso-js'
+import {
+	cancelDeviceAuthorization,
+	createDeviceAuthorization,
+	createVerificationUrl,
+	exchangeDeviceToken,
+	getLlmGatewayEndpoints,
+	LlmGatewayRequestError,
+	refreshToken,
+	type GatewayTokenResponse,
+} from '@nutstore/sso-js'
 import { Notice } from 'obsidian'
 import { Subscription, timer } from 'rxjs'
 import {
@@ -15,7 +24,9 @@ import type {
 	AIModelInput,
 	AIModelModality,
 	AIProviderConfig,
-} from '~/ai/core/types'
+	NutstoreLlmGatewayAuthSettings,
+	NutstoreLlmGatewayPendingAuthorization,
+} from '~/migrations/versioned-types'
 import {
 	LLM_GATEWAY_CLIENT_ID,
 	NUTSTORE_LLM_GATEWAY_PROVIDER_ID,
@@ -23,11 +34,38 @@ import {
 import { emitNutstoreLlmGatewayAuth } from '~/events/nutstore-llm-gateway-auth'
 import i18n from '~/i18n'
 import logger from '~/utils/logger'
+import {
+	monthlyClaimResult,
+	parseMonthlyClaimHint,
+	type MonthlyClaimHint,
+	type MonthlyClaimResult,
+} from './nutstore-llm-gateway-credits'
 import { BaseService } from './service.interface'
 import type NutstorePlugin from '..'
 
 const TOKEN_REFRESH_SKEW_MS = 60 * 1000
 const TOKEN_REFRESH_INTERVAL_MS = 60 * 1000
+const MONTHLY_CLAIM_CHECK_INTERVAL_MS = 60 * 60 * 1000
+const SHANGHAI_UTC_OFFSET_MS = 8 * 60 * 60 * 1000
+
+interface MonthlyClaimSession {
+	auth: NutstoreLlmGatewayAuthSettings
+	inFlight: Map<string, Promise<MonthlyClaimResult>>
+	lastResult?: MonthlyClaimResult
+	blockedMonth?: string
+	requiresReauthorization?: boolean
+}
+
+async function readCreditError(response: Response) {
+	const data = (await response.json().catch(() => undefined)) as
+		{ code?: unknown; retriable?: unknown } | undefined
+	return new LlmGatewayRequestError(
+		`Gateway request failed (${response.status})`,
+		response.status,
+		typeof data?.code === 'string' ? data.code : undefined,
+		typeof data?.retriable === 'boolean' ? data.retriable : undefined,
+	)
+}
 
 type NutstoreLlmGatewayModelApi = 'openai-completions'
 type NutstoreLlmGatewayThinkingFormat = 'openrouter' | 'openai'
@@ -39,7 +77,7 @@ interface NutstoreLlmGatewayModelCost {
 	cacheWrite: number
 }
 
-interface NutstoreLlmGatewayModelCompat {
+type NutstoreLlmGatewayModelCompat = {
 	thinkingFormat: NutstoreLlmGatewayThinkingFormat
 	supportsReasoningEffort: boolean
 }
@@ -62,59 +100,11 @@ interface ModelsResponse {
 	data: NutstoreLlmGatewayModel[]
 }
 
-export interface NutstoreLlmGatewayAuthSettings {
-	accessToken?: string
-	refreshToken?: string
-	accessTokenExpiresAt?: number
-	refreshTokenExpiresAt?: number
-	pendingAuthorization?: NutstoreLlmGatewayPendingAuthorization
-}
-
-interface OAuthTokenResponse {
-	access_token: string
-	refresh_token: string
-	expires_in?: number
-	refresh_expires_in?: number
-}
-
-export interface NutstoreLlmGatewayPendingAuthorization {
-	clientId: string
-	deviceCode: string
-	userCode: string
-	verificationUri: string
-	verificationUrl: string
-	intervalMs: number
-	expiresAt: number
-}
-
-export interface NutstoreLlmGatewayUsageWindow {
-	limit: number
-	used: number
-	remaining: number
-	remaining_percentage: number
-	next_reset_at: string | null
-}
-
-export interface NutstoreLlmGatewayCreditPackage {
-	package_id: string
-	source_type: string
-	total_credit: number
-	used_credit: number
-	remaining_credit: number
-	remaining_percentage: number
-	expires_at: string
-	status: string
-}
-
-export interface NutstoreLlmGatewayUsage {
-	available_credit?: number
-	unbilled_requests?: NutstoreLlmGatewayUsageWindow
-	credit_usage?: {
-		monthly?: NutstoreLlmGatewayCreditPackage
-		grant_packages?: NutstoreLlmGatewayCreditPackage[]
-		topup_packages?: NutstoreLlmGatewayCreditPackage[]
-	}
-}
+type OAuthTokenResponse = Pick<
+	GatewayTokenResponse,
+	'access_token' | 'refresh_token'
+> &
+	Partial<Pick<GatewayTokenResponse, 'expires_in' | 'refresh_expires_in'>>
 
 function expiresAtFromNow(seconds: number | undefined) {
 	return Date.now() + Math.max(0, seconds || 0) * 1000
@@ -167,21 +157,26 @@ function toModelConfig(model: NutstoreLlmGatewayModel): AIModelInput {
 }
 
 export default class NutstoreLlmGatewayService extends BaseService {
-	private readonly client: LlmGatewayClient
 	private refreshSubscription: Subscription | null = null
 	private authorizationPollingSubscription: Subscription | null = null
+	private refreshRequest?: {
+		token: string
+		result: Promise<GatewayTokenResponse>
+	}
+	private monthlyClaims?: MonthlyClaimSession
 
 	constructor(
 		private plugin: NutstorePlugin,
 		private readonly scope: ModuleScope,
 	) {
 		super()
-		this.client = guardIO(
-			new LlmGatewayClient({
-				fetcher: (input, init) => this.fetch(input, init),
-			}),
-			scope.check,
-		)
+	}
+
+	private get gatewayOptions() {
+		return {
+			fetcher: this.fetch,
+			signal: this.scope.signal,
+		}
 	}
 
 	private fetch: typeof fetch = (input, init) => {
@@ -237,15 +232,18 @@ export default class NutstoreLlmGatewayService extends BaseService {
 			)
 		}
 
-		const deviceAuth = await this.client.createDeviceAuthorization({
-			clientId,
-		})
+		const deviceAuth = await this.scope.wait(
+			createDeviceAuthorization({
+				clientId,
+				...this.gatewayOptions,
+			}),
+		)
 		const pendingAuthorization: NutstoreLlmGatewayPendingAuthorization = {
 			clientId,
 			deviceCode: deviceAuth.device_code,
 			userCode: deviceAuth.user_code,
 			verificationUri: deviceAuth.verification_uri,
-			verificationUrl: this.client.createVerificationUrl({
+			verificationUrl: createVerificationUrl({
 				verificationUri: deviceAuth.verification_uri,
 				userCode: deviceAuth.user_code,
 			}),
@@ -255,7 +253,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 
 		this.settings.pendingAuthorization = pendingAuthorization
 		this.emitAuthState()
-		await this.plugin.settingsService.saveSettings()
+		await this.plugin.settingsService.saveAiSettings()
 		this.resumeAuthorizationPolling()
 		return pendingAuthorization
 	}
@@ -286,7 +284,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		this.emitAuthState()
 		await this.cancelPendingAuthorization(pending)
 		this.scope.check()
-		await this.plugin.settingsService.saveSettings()
+		await this.plugin.settingsService.saveAiSettings()
 	}
 
 	async refreshModels(options: { removeOnAuthError?: boolean } = {}) {
@@ -296,7 +294,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 			return false
 		}
 
-		const endpoints = this.client.getLlmGatewayEndpoints()
+		const endpoints = getLlmGatewayEndpoints()
 		const response = await this.fetch(endpoints.models, {
 			method: 'GET',
 			headers: { Authorization: `Bearer ${token}` },
@@ -345,56 +343,247 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		return true
 	}
 
-	async getUsage(): Promise<NutstoreLlmGatewayUsage> {
-		this.scope.check()
+	private async getCreditAccessToken(
+		session: MonthlyClaimSession,
+		removeOnAuthError: boolean,
+		rejectedToken?: string,
+	) {
 		const hadAuthorization = this.isAuthorized()
 		const previousAccessToken = this.settings.accessToken
 		let token: string | undefined
 		try {
-			token = await this.ensureAccessToken({ removeOnAuthError: true })
+			token = await this.ensureAccessToken({ removeOnAuthError }, rejectedToken)
 		} catch (error) {
 			this.scope.check()
 			if (hadAuthorization && !this.isAuthorized()) {
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 			}
 			throw error
 		}
 
 		if (!token) {
 			if (hadAuthorization) {
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 			}
 			throw new Error(
 				i18n.t('settings.ai.nutstoreLlmGateway.errors.authorizationRequired'),
 			)
 		}
 
+		this.checkCreditSession(session)
 		if (token !== previousAccessToken) {
 			this.updateProviderApiKey(token)
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 		}
+		return token
+	}
 
-		const response = await this.fetch(
-			this.client.getLlmGatewayEndpoints().rateLimits,
-			{
-				method: 'GET',
-				headers: { Authorization: `Bearer ${token}` },
+	private checkCreditSession(session: MonthlyClaimSession) {
+		this.scope.check()
+		if (this.creditSession !== session || !this.isAuthorized()) {
+			throw new Error(
+				i18n.t('settings.ai.nutstoreLlmGateway.errors.authorizationRequired'),
+			)
+		}
+	}
+
+	private async requestCredits(
+		session: MonthlyClaimSession,
+		url: string,
+		init: RequestInit,
+		removeOnAuthError: boolean,
+	) {
+		const send = async (token: string) => {
+			this.checkCreditSession(session)
+			const headers = new Headers(init.headers)
+			headers.set('Authorization', `Bearer ${token}`)
+			const response = await this.fetch(url, {
+				...init,
+				headers,
 				cache: 'no-store',
-			},
-		)
-		if (!response.ok) {
-			if (isAuthError(response.status)) {
+			})
+			if (!response.ok) throw await readCreditError(response)
+			return response
+		}
+		const token = await this.getCreditAccessToken(session, removeOnAuthError)
+		try {
+			return await send(token)
+		} catch (error) {
+			if (
+				!(error instanceof LlmGatewayRequestError) ||
+				error.status !== 401 ||
+				(error.code !== undefined && error.code !== 'unauthorized')
+			)
+				throw error
+			this.checkCreditSession(session)
+			return send(
+				await this.getCreditAccessToken(session, removeOnAuthError, token),
+			)
+		}
+	}
+
+	async getUsage({
+		background = false,
+	} = {}): Promise<NutstoreLlmGatewayUsage> {
+		const session = this.creditSession
+		try {
+			const response = await this.requestCredits(
+				session,
+				getLlmGatewayEndpoints().rateLimits,
+				{ method: 'GET' },
+				!background,
+			)
+			const { monthly_claim, ...usage } = (await response.json()) as Omit<
+				NutstoreLlmGatewayUsage,
+				'monthly_claim'
+			> & { monthly_claim?: unknown }
+			this.checkCreditSession(session)
+			const hint = parseMonthlyClaimHint(monthly_claim)
+			if (hint?.status === 'claimed') {
+				await this.rememberClaimedMonth(session, hint.claim_month)
+				this.checkCreditSession(session)
+			}
+			return {
+				...usage,
+				monthly_claim:
+					hint && hint.claim_month === session.auth.lastClaimedMonth
+						? { claim_month: hint.claim_month, status: 'claimed' }
+						: hint,
+			}
+		} catch (error) {
+			if (!(error instanceof LlmGatewayRequestError)) throw error
+			if (
+				!background &&
+				this.creditSession === session &&
+				isAuthError(error.status) &&
+				error.code !== 'oidc_reauth_required'
+			) {
 				this.clearProviderAndAuth()
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 			}
 			throw new Error(
 				i18n.t('settings.ai.nutstoreLlmGateway.errors.usageFailed', {
-					status: response.status,
+					status: error.status,
 				}),
+				{ cause: error },
 			)
 		}
+	}
 
-		return (await response.json()) as NutstoreLlmGatewayUsage
+	private async rememberClaimedMonth(
+		session: MonthlyClaimSession,
+		month: string,
+	) {
+		if (session.auth.lastClaimedMonth && session.auth.lastClaimedMonth >= month)
+			return
+		session.auth.lastClaimedMonth = month
+		const save = this.plugin.settingsService.saveAiSettings()
+		this.scope.track(save)
+		try {
+			await save
+		} catch (error) {
+			logger.error('Could not save monthly credit claim status', error)
+		}
+	}
+
+	async claimMonthlyCredit(
+		claim: Extract<MonthlyClaimHint, { status: 'not_claimed' }>,
+	) {
+		const session = this.creditSession
+		this.checkCreditSession(session)
+		const month = claim.claim_month
+		if (session.lastResult?.receipt.claim_month === month)
+			return session.lastResult
+		const pending = session.inFlight.get(month)
+		if (pending) return pending
+		const request = this.submitMonthlyClaim(session, month)
+		session.inFlight.set(month, request)
+		try {
+			return await request
+		} finally {
+			session.inFlight.delete(month)
+		}
+	}
+
+	private async submitMonthlyClaim(
+		session: MonthlyClaimSession,
+		month: string,
+	) {
+		try {
+			const response = await this.requestCredits(
+				session,
+				`${getLlmGatewayEndpoints().openaiCompatibleBaseUrl}/monthly-claim`,
+				{
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ claim_month: month }),
+				},
+				false,
+			)
+			const { data } = monthlyClaimResult.safeParse(await response.json())
+			this.checkCreditSession(session)
+			if (!data || data.receipt.claim_month !== month) {
+				throw new Error(
+					i18n.t('settings.ai.nutstoreLlmGateway.errors.claimFailed'),
+				)
+			}
+			if (
+				!session.lastResult ||
+				month >= session.lastResult.receipt.claim_month
+			) {
+				session.lastResult = data
+			}
+			session.requiresReauthorization = false
+			await this.rememberClaimedMonth(session, month)
+			this.checkCreditSession(session)
+			return data
+		} catch (error) {
+			if (error instanceof LlmGatewayRequestError) {
+				if (error.status === 401 && error.code === 'oidc_reauth_required') {
+					session.requiresReauthorization = true
+				}
+				if (
+					error.status === 400 ||
+					(error.status === 403 && !error.retriable)
+				) {
+					session.blockedMonth = month
+				}
+			}
+			throw error
+		}
+	}
+
+	private async autoClaimMonthlyCredit() {
+		const session = this.creditSession
+		if (!this.isAuthorized() || session.requiresReauthorization) return
+		// The device clock gates background checks. The gateway supplies every claim month.
+		const currentMonth = new Date(Date.now() + SHANGHAI_UTC_OFFSET_MS)
+			.toISOString()
+			.slice(0, 7)
+		if (
+			session.auth.lastClaimedMonth === currentMonth ||
+			session.blockedMonth === currentMonth
+		)
+			return
+		let expiredMonth: string | undefined
+		for (let attempt = 0; attempt < 2; attempt++) {
+			const { monthly_claim: claim } = await this.getUsage({ background: true })
+			if (
+				claim?.status !== 'not_claimed' ||
+				claim.claim_month === session.blockedMonth ||
+				claim.claim_month === expiredMonth
+			)
+				return
+			this.checkCreditSession(session)
+			try {
+				await this.claimMonthlyCredit(claim)
+				return
+			} catch (error) {
+				if (!(error instanceof LlmGatewayRequestError)) throw error
+				if (error.status !== 409 || error.code !== 'claim_month_expired') return
+				expiredMonth = claim.claim_month
+			}
+		}
 	}
 
 	async ensureProviderReady(provider?: AIProviderConfig) {
@@ -407,11 +596,12 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		try {
 			token = await this.ensureAccessToken({ removeOnAuthError: true })
 		} catch (error) {
-			if (!this.isAuthorized()) await this.plugin.settingsService.saveSettings()
+			if (!this.isAuthorized())
+				await this.plugin.settingsService.saveAiSettings()
 			throw error
 		}
 		if (!token) {
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 			throw new Error(
 				i18n.t('settings.ai.nutstoreLlmGateway.errors.authorizationRequired'),
 			)
@@ -421,7 +611,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 			provider.apiKey = token
 		}
 		if (token !== previousAccessToken) {
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 		}
 	}
 
@@ -430,7 +620,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		if (this.settings.pendingAuthorization) {
 			if (this.settings.pendingAuthorization.expiresAt <= Date.now()) {
 				this.settings.pendingAuthorization = undefined
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 			} else {
 				this.emitAuthState()
 				this.resumeAuthorizationPolling()
@@ -443,14 +633,14 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		}
 		try {
 			const refreshed = await this.refreshModels({ removeOnAuthError: true })
-			this.startTokenRefreshTimer()
 			if (refreshed) {
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 			}
+			this.startTokenRefreshTimer()
 		} catch (error) {
 			this.scope.check()
 			this.noticeError(error)
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 			if (this.isAuthorized()) {
 				this.startTokenRefreshTimer()
 			} else {
@@ -461,9 +651,10 @@ export default class NutstoreLlmGatewayService extends BaseService {
 
 	async disconnect() {
 		this.scope.check()
-		await this.cancelPendingAuthorization()
+		const pending = this.settings.pendingAuthorization
 		this.clearProviderAndAuth()
-		await this.plugin.settingsService.saveSettings()
+		await this.cancelPendingAuthorization(pending)
+		await this.plugin.settingsService.saveAiSettings()
 		new Notice(i18n.t('settings.ai.nutstoreLlmGateway.disconnected'))
 	}
 
@@ -472,33 +663,56 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		this.stopTokenRefreshTimer()
 	}
 
-	private async ensureAccessToken(options: { removeOnAuthError?: boolean }) {
+	private async ensureAccessToken(
+		options: { removeOnAuthError?: boolean },
+		rejectedToken?: string,
+	) {
 		this.scope.check()
-		if (isTokenUsable(this.settings.accessTokenExpiresAt)) {
-			return this.settings.accessToken
-		}
+		const accessToken = this.settings.accessToken
 		if (
-			!this.settings.refreshToken ||
-			!isTokenUsable(this.settings.refreshTokenExpiresAt)
+			accessToken !== rejectedToken &&
+			isTokenUsable(this.settings.accessTokenExpiresAt)
 		) {
+			return accessToken
+		}
+		const token = this.settings.refreshToken
+		if (!token || !isTokenUsable(this.settings.refreshTokenExpiresAt)) {
 			if (options.removeOnAuthError) {
 				this.clearProviderAndAuth()
 			}
 			return undefined
 		}
 
+		const session = this.creditSession
+		const request =
+			this.refreshRequest?.token === token
+				? this.refreshRequest
+				: {
+						token,
+						result: this.scope.wait(
+							refreshToken({ refreshToken: token, ...this.gatewayOptions }),
+						),
+					}
+		this.refreshRequest = request
 		try {
-			const token = await this.client.refreshToken({
-				refreshToken: this.settings.refreshToken,
-			})
-			this.applyToken(token)
-			return token.access_token
+			const refreshed = await request.result
+			if (session !== this.creditSession) return undefined
+			if (this.settings.refreshToken === token) this.applyToken(refreshed)
+			return this.settings.accessToken
 		} catch (error) {
 			this.scope.check()
-			if (options.removeOnAuthError) {
+			if (
+				options.removeOnAuthError &&
+				session === this.creditSession &&
+				this.settings.refreshToken === token &&
+				error instanceof LlmGatewayRequestError &&
+				isAuthError(error.status)
+			) {
 				this.clearProviderAndAuth()
 			}
 			throw error
+		} finally {
+			if (this.refreshRequest === request) this.refreshRequest = undefined
 		}
 	}
 
@@ -516,7 +730,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		accessToken: string,
 		models: Record<string, AIModelConfig>,
 	): AIProviderConfig {
-		const endpoints = this.client.getLlmGatewayEndpoints()
+		const endpoints = getLlmGatewayEndpoints()
 		return {
 			id: NUTSTORE_LLM_GATEWAY_PROVIDER_ID,
 			env: [],
@@ -532,11 +746,14 @@ export default class NutstoreLlmGatewayService extends BaseService {
 
 	private clearProviderAndAuth() {
 		this.scope.check()
+		this.monthlyClaims = undefined
+		this.refreshRequest = undefined
 		this.settings.accessToken = undefined
 		this.settings.refreshToken = undefined
 		this.settings.accessTokenExpiresAt = undefined
 		this.settings.refreshTokenExpiresAt = undefined
 		this.settings.pendingAuthorization = undefined
+		this.settings.lastClaimedMonth = undefined
 		this.disableProviderToken()
 		this.stopAuthorizationPolling()
 		this.stopTokenRefreshTimer()
@@ -566,6 +783,14 @@ export default class NutstoreLlmGatewayService extends BaseService {
 				(error) => this.noticeError(error),
 			)
 		})
+		this.refreshSubscription.add(
+			timer(0, MONTHLY_CLAIM_CHECK_INTERVAL_MS).subscribe(() => {
+				void this.scope.background(
+					() => this.autoClaimMonthlyCredit(),
+					(error) => logger.error(error),
+				)
+			}),
+		)
 	}
 
 	private stopTokenRefreshTimer() {
@@ -587,15 +812,15 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		try {
 			const token = await this.ensureAccessToken({ removeOnAuthError: true })
 			if (!token) {
-				await this.plugin.settingsService.saveSettings()
+				await this.plugin.settingsService.saveAiSettings()
 				return
 			}
 			this.updateProviderApiKey(token)
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 		} catch (error) {
 			this.scope.check()
 			this.noticeError(error)
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 		}
 	}
 
@@ -656,10 +881,13 @@ export default class NutstoreLlmGatewayService extends BaseService {
 				return
 			}
 
-			const result = await this.client.pollDeviceToken({
-				deviceCode: pending.deviceCode,
-				userCode: pending.userCode,
-			})
+			const result = await this.scope.wait(
+				exchangeDeviceToken({
+					deviceCode: pending.deviceCode,
+					userCode: pending.userCode,
+					...this.gatewayOptions,
+				}),
+			)
 			if (this.settings.pendingAuthorization?.deviceCode !== pending.deviceCode)
 				return
 
@@ -697,7 +925,7 @@ export default class NutstoreLlmGatewayService extends BaseService {
 				this.stopAuthorizationPolling()
 				this.settings.pendingAuthorization = undefined
 			}
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
 			this.noticeError(error)
 			this.emitAuthState()
 		}
@@ -705,14 +933,17 @@ export default class NutstoreLlmGatewayService extends BaseService {
 
 	private async finishAuthorization(token: OAuthTokenResponse) {
 		this.scope.check()
+		this.monthlyClaims = undefined
+		this.refreshRequest = undefined
 		this.applyToken(token)
 		this.settings.pendingAuthorization = undefined
+		this.settings.lastClaimedMonth = undefined
 		try {
 			await this.refreshModels({ removeOnAuthError: true })
-			this.startTokenRefreshTimer()
 			new Notice(i18n.t('settings.ai.nutstoreLlmGateway.authorized'))
 		} finally {
-			await this.plugin.settingsService.saveSettings()
+			await this.plugin.settingsService.saveAiSettings()
+			if (this.isAuthorized()) this.startTokenRefreshTimer()
 		}
 	}
 
@@ -724,9 +955,12 @@ export default class NutstoreLlmGatewayService extends BaseService {
 		}
 
 		try {
-			await this.client.cancelDeviceAuthorization({
-				deviceCode: pending.deviceCode,
-			})
+			await this.scope.wait(
+				cancelDeviceAuthorization({
+					deviceCode: pending.deviceCode,
+					...this.gatewayOptions,
+				}),
+			)
 		} catch (error) {
 			this.scope.check()
 			logger.error(error)
@@ -754,5 +988,46 @@ export default class NutstoreLlmGatewayService extends BaseService {
 	private get settings() {
 		this.plugin.settings.ai.nutstoreLlmGateway ??= {}
 		return this.plugin.settings.ai.nutstoreLlmGateway
+	}
+
+	private get creditSession() {
+		this.scope.check()
+		const auth = this.settings
+		if (this.monthlyClaims?.auth !== auth) {
+			this.monthlyClaims = { auth, inFlight: new Map() }
+			this.refreshRequest = undefined
+		}
+		return this.monthlyClaims
+	}
+}
+
+export interface NutstoreLlmGatewayUsageWindow {
+	limit: number
+	used: number
+	remaining: number
+	remaining_percentage: number
+	next_reset_at: string | null
+}
+
+export interface NutstoreLlmGatewayCreditPackage {
+	package_id: string
+	source_type: string
+	total_credit: number
+	used_credit: number | null
+	remaining_credit: number
+	remaining_percentage: number
+	expires_at: string
+	status: string
+}
+
+export interface NutstoreLlmGatewayUsage {
+	available_credit?: number
+	monthly_claim?: MonthlyClaimHint
+	unbilled_requests?: NutstoreLlmGatewayUsageWindow
+	credit_usage?: {
+		monthly?: NutstoreLlmGatewayCreditPackage
+		grant_packages?: NutstoreLlmGatewayCreditPackage[]
+		bonus_packages?: NutstoreLlmGatewayCreditPackage[]
+		topup_packages?: NutstoreLlmGatewayCreditPackage[]
 	}
 }

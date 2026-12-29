@@ -1,10 +1,9 @@
-import { createOAuthUrl } from '@nutstore/sso-js'
 import { Notice, Setting } from 'obsidian'
 import LogoutConfirmModal from '~/components/LogoutConfirmModal'
 import NutstoreEnterpriseBaseUrlModal from '~/components/NutstoreEnterpriseBaseUrlModal'
 import i18n from '~/i18n'
+import { isAbortError } from '~/utils/abort'
 import { addClassTokens, removeClassTokens } from '~/utils/class-tokens'
-import { OAuthResponse } from '~/utils/decrypt-ticket-response'
 import { is503Error } from '~/utils/is-503-error'
 import logger from '~/utils/logger'
 import BaseSettings from '../settings.base'
@@ -28,10 +27,7 @@ export default class AccountSettings extends BaseSettings {
 		]
 	}
 
-	private updateOAuthUrlTimer: number | null = null
-
 	async display() {
-		await this.hide()
 		this.containerEl.empty()
 		if (!this.plugin.sync.lifecycle.active) return
 
@@ -45,22 +41,15 @@ export default class AccountSettings extends BaseSettings {
 					.onChange(async (value) => {
 						this.plugin.settings.loginMode =
 							value === 'manual' ? 'manual' : 'sso'
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveSyncSettings()
 						void this.display()
 					}),
 			)
 
 		if (this.settings.isSSO) {
-			await this.displaySSOLoginSettings()
+			this.displaySSOLoginSettings()
 		} else {
 			this.displayManualLoginSettings()
-		}
-	}
-
-	async hide() {
-		if (this.updateOAuthUrlTimer !== null) {
-			window.clearInterval(this.updateOAuthUrlTimer)
-			this.updateOAuthUrlTimer = null
 		}
 	}
 
@@ -89,10 +78,17 @@ export default class AccountSettings extends BaseSettings {
 			.addText((text) =>
 				text
 					.setPlaceholder(i18n.t('settings.account.placeholder'))
-					.setValue(this.plugin.settings.account)
+					.setValue(
+						this.plugin.localSettings.manualWebDavCredentials?.account ?? '',
+					)
 					.onChange(async (value) => {
-						this.plugin.settings.account = value
-						await this.plugin.settingsService.saveSettings()
+						this.plugin.localSettings.manualWebDavCredentials = {
+							account: value,
+							password:
+								this.plugin.localSettings.manualWebDavCredentials?.password ??
+								'',
+						}
+						await this.plugin.settingsService.saveLocalSettings()
 					}),
 			)
 
@@ -102,10 +98,17 @@ export default class AccountSettings extends BaseSettings {
 			.addText((text) => {
 				text
 					.setPlaceholder(i18n.t('settings.credential.placeholder'))
-					.setValue(this.plugin.settings.credential)
+					.setValue(
+						this.plugin.localSettings.manualWebDavCredentials?.password ?? '',
+					)
 					.onChange(async (value) => {
-						this.plugin.settings.credential = value
-						await this.plugin.settingsService.saveSettings()
+						this.plugin.localSettings.manualWebDavCredentials = {
+							account:
+								this.plugin.localSettings.manualWebDavCredentials?.account ??
+								'',
+							password: value,
+						}
+						await this.plugin.settingsService.saveLocalSettings()
 					})
 				text.inputEl.type = 'password'
 			})
@@ -113,30 +116,22 @@ export default class AccountSettings extends BaseSettings {
 		this.displayCheckConnection()
 	}
 
-	private async displaySSOLoginSettings() {
-		const scope = this.plugin.sync.lifecycle.scope
-		let isLoggedIn = this.plugin.settings.oauthResponseText.length > 0
-		let oauth: OAuthResponse | undefined
-		if (isLoggedIn) {
-			try {
-				oauth = await this.plugin.getDecryptedOAuthInfo()
-			} catch (e) {
-				logger.error(e)
-				isLoggedIn = false
-			}
-		}
-		if (isLoggedIn && oauth?.username) {
+	private displaySSOLoginSettings(): void {
+		const sso = this.plugin.getSsoCredentials()
+		if (sso) {
 			const el = new Setting(this.containerEl)
 				.setName(i18n.t('settings.ssoStatus.loggedIn'))
-				.setDesc(oauth.username)
+				.setDesc(sso.username)
 				.addButton((button) => {
 					button.buttonEl.addClass('mod-warning')
 					button
 						.setButtonText(i18n.t('settings.ssoStatus.logout'))
 						.onClick(() => {
 							new LogoutConfirmModal(this.app, async () => {
-								this.plugin.settings.oauthResponseText = ''
-								await this.plugin.settingsService.saveSettings()
+								const scope = this.plugin.sync.lifecycle.active
+									? this.plugin.sync.lifecycle.scope
+									: undefined
+								await this.plugin.sync.sso.logout(scope)
 								new Notice(i18n.t('settings.ssoStatus.logoutSuccess'))
 								void this.display()
 							}).open()
@@ -148,30 +143,28 @@ export default class AccountSettings extends BaseSettings {
 		} else {
 			const loginSetting = new Setting(this.containerEl)
 				.setName(i18n.t('settings.ssoStatus.notLoggedIn'))
-				.addButton(async (button) => {
-					button.setButtonText(i18n.t('settings.login.name'))
-					const ownerDocument = button.buttonEl.ownerDocument
-					const anchor = ownerDocument.win.createEl('a')
-					anchor.target = '_blank'
-					button.buttonEl.parentElement?.appendChild(anchor)
-					anchor.appendChild(button.buttonEl)
-					anchor.href = await createOAuthUrl({
-						app: 'obsidian',
-					})
-					if (scope.signal.aborted || !ownerDocument.contains(anchor)) return
-					this.updateOAuthUrlTimer = window.setInterval(() => {
-						void (async () => {
-							const stillInDoc = ownerDocument.contains(anchor)
-							if (stillInDoc && !scope.signal.aborted) {
-								anchor.href = await createOAuthUrl({
-									app: 'obsidian',
-								})
-							} else {
-								window.clearInterval(this.updateOAuthUrlTimer!)
-								this.updateOAuthUrlTimer = null
+				.addButton((button) => {
+					button
+						.setButtonText(i18n.t('settings.login.name'))
+						.onClick(async () => {
+							if (!this.plugin.sync.lifecycle.active) return
+							const scope = this.plugin.sync.lifecycle.scope
+							button.setDisabled(true)
+							try {
+								const authUrl = await this.plugin.sync.sso.startLogin(scope)
+								if (scope.signal.aborted) return
+								this.openExternalUrl(button.buttonEl.ownerDocument, authUrl)
+							} catch (error) {
+								if (!scope.signal.aborted && !isAbortError(error)) {
+									logger.error(error)
+									new Notice(i18n.t('settings.login.failure'), 5000)
+								}
+							} finally {
+								if (button.buttonEl.isConnected) {
+									button.setDisabled(false)
+								}
 							}
-						})()
-					}, 60 * 1000)
+						})
 				})
 
 			const isWebViewerEnabled =
@@ -183,6 +176,16 @@ export default class AccountSettings extends BaseSettings {
 				})
 			}
 		}
+	}
+
+	private openExternalUrl(ownerDocument: Document, url: string) {
+		const anchor = ownerDocument.win.createEl('a')
+		anchor.href = url
+		anchor.target = '_blank'
+		anchor.rel = 'noopener noreferrer'
+		ownerDocument.body.appendChild(anchor)
+		anchor.click()
+		ownerDocument.body.removeChild(anchor)
 	}
 
 	private displayCheckConnection() {
@@ -219,8 +222,6 @@ export default class AccountSettings extends BaseSettings {
 								)
 								new Notice(i18n.t('settings.checkConnection.success'))
 							} else if (error && is503Error(error)) {
-								addClassTokens(buttonEl, ':uno: error')
-								buttonEl.textContent = i18n.t('sync.error.requestsTooFrequent')
 								new Notice(i18n.t('sync.error.requestsTooFrequent'))
 							} else {
 								addClassTokens(buttonEl, ':uno: error')

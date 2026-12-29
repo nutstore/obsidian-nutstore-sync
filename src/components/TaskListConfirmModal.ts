@@ -1,22 +1,37 @@
-import { App, Modal, Setting } from 'obsidian'
+import { App, Modal, Setting, type ButtonComponent } from 'obsidian'
 import i18n from '~/i18n'
+import type {
+	ReleaseChoice,
+	ReleaseSummary,
+} from '~/sync/decision/release-conflicts'
+import { renderReleaseChoices } from './release-choices'
 import getTaskName from '~/utils/get-task-name'
 import {
 	mountTaskSelectionVirtualList,
 	type TaskSelectionItem,
 	type TaskSelectionVirtualListController,
 } from '../components/solid-js'
+import MoveRemoteTask from '../sync/tasks/move-remote.task'
 import { BaseTask } from '../sync/tasks/task.interface'
 
+interface Confirmation {
+	confirm: boolean
+	tasks: BaseTask[]
+	choices: ReadonlyMap<string, ReleaseChoice>
+}
+
 export default class TaskListConfirmModal extends Modal {
-	private result: boolean = false
+	private result?: boolean
+	private continueButton?: ButtonComponent
+	private readonly choices = new Map<string, ReleaseChoice>()
 	private selectedTasks: boolean[] = []
 	private listController?: TaskSelectionVirtualListController
-	private resolveOpen?: (value: { confirm: boolean; tasks: BaseTask[] }) => void
+	private resolveOpen?: (value: Confirmation) => void
 
 	constructor(
 		app: App,
 		private tasks: BaseTask[],
+		private releases: readonly ReleaseSummary[] = [],
 	) {
 		super(app)
 		this.selectedTasks = Array.from({ length: tasks.length }, () => true)
@@ -28,17 +43,47 @@ export default class TaskListConfirmModal extends Modal {
 		const { contentEl } = this
 		contentEl.empty()
 
-		const listContainer = contentEl.createDiv({
-			cls: ':uno: h-[60vh] min-h-[16rem] w-full',
+		const body = contentEl.createDiv({
+			cls: ':uno: max-h-[60vh] overflow-y-auto',
 		})
-		let updateContinueButtonText = () => {}
+		if (this.releases.length)
+			renderReleaseChoices(body, this.releases, this.choices)
+		if (this.tasks.length) {
+			const listContainer = body.createDiv({
+				cls: this.releases.length
+					? ':uno: h-[30vh] w-full'
+					: ':uno: h-[60vh] min-h-[16rem] w-full',
+			})
+			this.mountList(listContainer)
+		}
+		new Setting(contentEl.createDiv({ cls: ':uno: mt-4' }))
+			.addButton((button) => {
+				if (this.releases.length) button.setButtonText(i18n.t('release.apply'))
+				else {
+					this.continueButton = button
+					this.updateCount()
+				}
+				button.setCta().onClick(() => {
+					this.result = true
+					this.close()
+				})
+			})
+			.addButton((button) => {
+				button.setButtonText(i18n.t('taskList.cancel')).onClick(() => {
+					this.result = false
+					this.close()
+				})
+			})
+	}
+
+	private mountList(listContainer: HTMLElement) {
 		const updateList = () => {
 			this.listController?.update({
 				items: this.buildListItems(),
 				onToggle,
 				onToggleMany,
 			})
-			updateContinueButtonText()
+			this.updateCount()
 		}
 		const onToggle = (index: number, checked: boolean) => {
 			this.selectedTasks[index] = checked
@@ -55,32 +100,17 @@ export default class TaskListConfirmModal extends Modal {
 			onToggle,
 			onToggleMany,
 		})
-
-		const settingDiv = contentEl.createDiv({ cls: ':uno: mt-4' })
-		new Setting(settingDiv)
-			.addButton((button) => {
-				updateContinueButtonText = () => {
-					button.setButtonText(
-						i18n.t('taskList.continue', {
-							count: this.selectedTasks.filter(Boolean).length,
-						}),
-					)
-				}
-				updateContinueButtonText()
-				button.setCta().onClick(() => {
-					this.result = true
-					this.close()
-				})
-			})
-			.addButton((button) => {
-				button.setButtonText(i18n.t('taskList.cancel')).onClick(() => {
-					this.result = false
-					this.close()
-				})
-			})
 	}
 
-	openAndWait(): Promise<{ confirm: boolean; tasks: BaseTask[] }> {
+	private updateCount() {
+		this.continueButton?.setButtonText(
+			i18n.t('taskList.continue', {
+				count: this.selectedTasks.filter(Boolean).length,
+			}),
+		)
+	}
+
+	openAndWait(): Promise<Confirmation> {
 		return new Promise((resolve) => {
 			this.resolveOpen = resolve
 			super.open()
@@ -94,20 +124,34 @@ export default class TaskListConfirmModal extends Modal {
 			(_, index) => this.selectedTasks[index],
 		)
 		this.resolveOpen?.({
-			confirm: this.result,
+			// Dismissing a release-only prompt skips its choices. A task list
+			// always requires explicit confirmation.
+			confirm: this.result ?? (this.releases.length > 0 && !this.tasks.length),
 			tasks: selectedTasks,
+			choices: this.result ? this.choices : new Map(),
 		})
 		this.resolveOpen = undefined
 		this.contentEl.empty()
 	}
 
 	private buildListItems(): TaskSelectionItem[] {
-		return this.tasks.map((task, index) => ({
-			id: `${index}-${task.localPath}-${task.remotePath}`,
-			action: getTaskName(task),
-			localPath: task.localPath,
-			remotePath: task.remotePath,
-			checked: this.selectedTasks[index],
-		}))
+		return this.tasks.map((task, index) => {
+			if (task instanceof MoveRemoteTask) {
+				return {
+					id: `${index}-${task.fromLocalPath}-${task.localPath}-${task.remotePath}`,
+					action: getTaskName(task),
+					localPath: `${task.fromLocalPath} → ${task.localPath}`,
+					remotePath: `${task.fromRemotePath} → ${task.remotePath}`,
+					checked: this.selectedTasks[index],
+				}
+			}
+			return {
+				id: `${index}-${task.localPath}-${task.remotePath}`,
+				action: getTaskName(task),
+				localPath: task.localPath,
+				remotePath: task.remotePath,
+				checked: this.selectedTasks[index],
+			}
+		})
 	}
 }

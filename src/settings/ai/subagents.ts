@@ -39,7 +39,7 @@ export default class SubagentSettingsSection extends BaseSettings {
 			.addToggle((toggle) =>
 				toggle.setValue(config.enabled).onChange(async (enabled) => {
 					config.enabled = enabled
-					await this.plugin.settingsService.saveSettings()
+					await this.plugin.settingsService.saveAiSettings()
 					void this.display()
 				}),
 			)
@@ -75,7 +75,7 @@ export default class SubagentSettingsSection extends BaseSettings {
 								? { providerId, modelId: model.id }
 								: undefined
 						}
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveAiSettings()
 						void this.display()
 					})
 			})
@@ -98,7 +98,7 @@ export default class SubagentSettingsSection extends BaseSettings {
 						const providerId = config.model?.providerId
 						config.model =
 							providerId && modelId ? { providerId, modelId } : undefined
-						await this.plugin.settingsService.saveSettings()
+						await this.plugin.settingsService.saveAiSettings()
 					})
 			})
 	}

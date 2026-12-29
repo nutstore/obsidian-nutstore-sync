@@ -43,7 +43,10 @@ export function waitingVisual(
 	label: string,
 	icon = ':uno: i-lucide-hourglass',
 ) {
-	return { label, iconClass: `${icon} text-[var(--color-yellow)]` }
+	return {
+		label,
+		iconClass: `:uno: ${icon} text-[var(--color-yellow)]`,
+	}
 }
 
 export function successVisual() {

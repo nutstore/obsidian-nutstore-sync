@@ -1,4 +1,4 @@
-import type { AIProviderConfig } from '~/ai/core/types'
+import type { AIProviderConfig } from '~/migrations/versioned-types'
 import { anthropicProviderResolver } from './anthropic'
 import { googleProviderResolver } from './google'
 import { openAICompatibleProviderResolver } from './openai-compatible'

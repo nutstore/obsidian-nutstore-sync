@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession, AppUIMessage } from '~/ai/chat/types'
 import { MessageFactory } from '~/ai/chat/messages/message-factory'
 import {
 	createEmptyMasterAgent,
@@ -14,7 +14,6 @@ import {
 	shouldStartContextCompaction,
 } from '~/ai/chat/runtime/context-compression'
 import { COMPRESSION_PROMPT } from '~/ai/chat/prompts'
-import type { AppUIMessage } from '~/ai/chat/types'
 
 const generateText = vi.hoisted(() => vi.fn())
 const buildAgentSystemPrompt = vi.hoisted(() => vi.fn())
@@ -73,7 +72,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 
 		const committed = await runContextCompression({
@@ -114,7 +112,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({ app: {} } as never, vi.fn())
 
@@ -280,7 +277,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({} as never, vi.fn())
 		const execute = vi.fn()
@@ -359,7 +355,6 @@ describe('context compression', () => {
 			const store = {
 				upsertSessionIndexItem: vi.fn(),
 				persistSession: vi.fn(async () => undefined),
-				persistMetaAndIndex: vi.fn(async () => undefined),
 			}
 			const factory = new MessageFactory({} as never, vi.fn())
 
@@ -398,7 +393,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({} as never, vi.fn())
 
@@ -440,7 +434,6 @@ describe('context compression', () => {
 		const store = {
 			upsertSessionIndexItem: vi.fn(),
 			persistSession: vi.fn(async () => undefined),
-			persistMetaAndIndex: vi.fn(async () => undefined),
 		}
 		const factory = new MessageFactory({} as never, vi.fn())
 		const buildMessages = vi.fn(

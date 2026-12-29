@@ -8,6 +8,7 @@ import { Platform, RequestUrlParam } from 'obsidian'
 import { getPatcher, RequestOptionsWithState } from 'webdav'
 import { VALID_REQURL } from '~/obsidian-capabilities'
 import requestUrl from './utils/request-url'
+import { extractNutstoreDavExceptionFromText } from './utils/nutstore-dav-error'
 
 /**
  * https://stackoverflow.com/questions/12539574/
@@ -79,6 +80,13 @@ if (VALID_REQURL) {
 
 		let r2: Response | undefined
 		const statusText = getReasonPhrase(r.status)
+		const businessCode =
+			r.status >= 400
+				? extractNutstoreDavExceptionFromText(
+						new TextDecoder().decode(r.arrayBuffer),
+					)
+				: undefined
+		if (businessCode) rspHeaders['x-nutstore-business-code'] = businessCode
 		if ([101, 103, 204, 205, 304].includes(r.status)) {
 			r2 = new Response(null, {
 				status: r.status,

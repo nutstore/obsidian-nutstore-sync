@@ -11,6 +11,7 @@ const HIDDEN_CLASS = 'nutstore-ribbon-action-hidden'
 export class SyncRibbonManager extends BaseService {
 	private startRibbonEl: HTMLElement | null = null
 	private stopRibbonEl: HTMLElement | null = null
+	private conflictsRibbonEl: HTMLElement | null = null
 	private readonly disposers: Array<() => void> = []
 
 	constructor(private plugin: NutstorePlugin) {
@@ -30,9 +31,19 @@ export class SyncRibbonManager extends BaseService {
 			i18n.t('sync.stopButton'),
 			() => emitCancelSync(),
 		)
+		const conflicts = createScopedRibbonIcon(
+			this.plugin,
+			'git-merge',
+			i18n.t('conflictResolver.openCommand'),
+			() => {
+				void this.plugin.sync.openConflictResolver()
+			},
+			'conflict-resolver',
+		)
 		this.startRibbonEl = start.element
 		this.stopRibbonEl = stop.element
-		this.disposers.push(start.dispose, stop.dispose)
+		this.conflictsRibbonEl = conflicts.element
+		this.disposers.push(start.dispose, stop.dispose, conflicts.dispose)
 		this.update()
 	}
 
@@ -40,15 +51,17 @@ export class SyncRibbonManager extends BaseService {
 		for (const dispose of this.disposers.splice(0).reverse()) dispose()
 		this.startRibbonEl?.remove()
 		this.stopRibbonEl?.remove()
+		this.conflictsRibbonEl?.remove()
 		this.startRibbonEl = null
 		this.stopRibbonEl = null
+		this.conflictsRibbonEl = null
 	}
 
 	public update() {
 		if (!this.startRibbonEl || !this.stopRibbonEl) {
 			return
 		}
-		const syncing = this.plugin.isSyncing
+		const syncing = this.plugin.sync.executor.isRunning()
 		toggleClassTokens(this.startRibbonEl, HIDDEN_CLASS, syncing)
 		toggleClassTokens(this.stopRibbonEl, HIDDEN_CLASS, !syncing)
 	}

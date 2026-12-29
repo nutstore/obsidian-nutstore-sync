@@ -1,5 +1,9 @@
 import type { ModelMessage, ToolSet } from 'ai'
-import type { ChatSession } from '~/ai/chat/domain'
+import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 import type { MessageFactory } from '~/ai/chat/messages/message-factory'
 import {
 	commitContextCompression,
@@ -11,8 +15,6 @@ import {
 	type ContextCompressionPlan,
 } from '~/ai/chat/runtime/context-compression'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
-import type { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
 import { createAbortError } from '~/utils/abort'
 
 export { createContextCompactionRevision } from '~/ai/chat/runtime/context-compaction-revision'

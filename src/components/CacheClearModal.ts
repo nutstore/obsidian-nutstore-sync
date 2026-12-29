@@ -1,7 +1,6 @@
-import { Modal, Setting } from 'obsidian'
+import { Modal, Notice, Setting } from 'obsidian'
 import i18n from '~/i18n'
-import { blobKV, syncRecordKV, traverseWebDAVKV } from '~/storage/kv'
-import { removeClassTokens } from '~/utils/class-tokens'
+import { SyncLocalState } from '~/sync/local-state'
 import logger from '~/utils/logger'
 import type NutstorePlugin from '..'
 
@@ -90,11 +89,14 @@ export default class CacheClearModal extends Modal {
 								this.close()
 							} catch (error) {
 								logger.error('Error clearing cache:', error)
+								new Notice(
+									error instanceof Error ? error.message : String(error),
+								)
 							} finally {
 								button.setButtonText(
 									i18n.t('settings.cache.clearModal.confirm'),
 								)
-								removeClassTokens(button.buttonEl, ':uno: mod-warning')
+								button.buttonEl.removeClass('mod-warning')
 								confirmed = false
 							}
 						} else {
@@ -109,7 +111,6 @@ export default class CacheClearModal extends Modal {
 						confirmed = false
 						button.buttonEl.removeClass('mod-warning')
 						button.setButtonText(i18n.t('settings.cache.clear'))
-						removeClassTokens(button.buttonEl, ':uno: mod-warning')
 					}
 				})
 			})
@@ -123,32 +124,48 @@ export default class CacheClearModal extends Modal {
 	/**
 	 * Static method to clear selected caches
 	 */
-	static async clearSelectedCaches(options: CacheClearOptions) {
+	static async clearSelectedCaches(
+		plugin: NutstorePlugin,
+		options: CacheClearOptions,
+	) {
 		const { syncRecordEnabled, blobEnabled, traverseWebDAVEnabled } = options
-		const cleared = []
+		const cleared: string[] = []
+		if (!syncRecordEnabled && !blobEnabled && !traverseWebDAVEnabled)
+			return cleared
 
-		try {
+		return plugin.sync.gc.runCacheMaintenance(async () => {
+			if (!plugin.isAccountConfigured()) {
+				throw new Error(i18n.t('sync.error.accountNotConfigured'))
+			}
+			let storage: SyncLocalState
+			try {
+				storage = await SyncLocalState.forPlugin(plugin)
+			} catch (error) {
+				if (plugin.settings.loginMode === 'sso') {
+					throw new Error(i18n.t('sync.error.ssoTokenInvalid'), {
+						cause: error,
+					})
+				}
+				throw error
+			}
 			if (syncRecordEnabled) {
-				await syncRecordKV.clear()
+				await storage.baseline.clear()
 				cleared.push(i18n.t('settings.cache.clearModal.syncRecordCache.name'))
 			}
 
 			if (blobEnabled) {
-				await blobKV.clear()
+				await storage.clearBases()
 				cleared.push(i18n.t('settings.cache.clearModal.blobCache.name'))
 			}
 
 			if (traverseWebDAVEnabled) {
-				await traverseWebDAVKV.clear()
+				await storage.traversal.clear()
 				cleared.push(
 					i18n.t('settings.cache.clearModal.traverseWebDAVCache.name'),
 				)
 			}
 
 			return cleared
-		} catch (error) {
-			logger.error('Error clearing caches:', error)
-			throw error
-		}
+		})
 	}
 }

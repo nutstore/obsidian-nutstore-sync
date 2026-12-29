@@ -7,7 +7,7 @@ import {
 	onMount,
 } from 'solid-js'
 import { Portal } from 'solid-js/web'
-import type { AIModelConfig } from '~/ai/core/types'
+import type { AIModelConfig } from '~/migrations/versioned-types'
 import { isFuzzySubsequenceMatch } from '~/utils/fuzzy-match'
 import { t } from '../../i18n'
 

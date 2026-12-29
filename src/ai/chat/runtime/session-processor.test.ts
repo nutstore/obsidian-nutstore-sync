@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { ChatSession } from '~/ai/chat/domain'
+import { flushUntil } from '@test/harness/async-scheduler'
+import type { ChatSession, AppUIMessage } from '~/ai/chat/types'
 import { ChatState } from '~/ai/chat/runtime/chat-state'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import { RuntimeStates } from '~/ai/chat/runtime/runtime-state'
 import { SessionProcessor } from '~/ai/chat/runtime/session-processor'
 import { createMasterTurnScheduler } from '~/ai/chat/runtime/master-turn-scheduler'
-import type { AppUIMessage } from '~/ai/chat/types'
 import type { AgentRunner } from '~/ai/chat/runtime/agent-runner'
 
 const TEXT_ONE = 'Hello 你好 🌿 one'
@@ -33,7 +33,6 @@ function createHarness(
 	const runtimeStates = new RuntimeStates(state)
 	const store = {
 		persistSession: vi.fn(async () => undefined),
-		persistMetaAndIndex: vi.fn(async () => undefined),
 		upsertSessionIndexItem: vi.fn(),
 	}
 	let messageNumber = 0
@@ -59,7 +58,6 @@ function createHarness(
 	const messageFactory = {
 		getActiveAgent: () => master,
 		appendUserMessage,
-		appendAgentInput: vi.fn(() => true),
 		removeIncompleteToolCalls: vi.fn(() => false),
 		reportFatalError: vi.fn(),
 	}
@@ -145,7 +143,7 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
 		processor.enqueueUserSubmission('session', {
 			text: TEXT_TWO,
 			userContext: [],
@@ -156,7 +154,7 @@ describe('SessionProcessor master turn worker', () => {
 		})
 		expect(master.timeline).toHaveLength(1)
 		release()
-		await runtime.processing
+		await runtime.worker?.work
 		expect(runTurn).toHaveBeenCalledTimes(2)
 		expect(master.timeline.map((message) => message.parts[0])).toEqual([
 			{ type: 'text', text: TEXT_ONE },
@@ -190,7 +188,7 @@ describe('SessionProcessor master turn worker', () => {
 			text: 'Initial 初始 🌱',
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
 		processor.enqueueUserSubmission('session', {
 			text: 'First queued 第一条 🌿',
 			userContext: [],
@@ -201,7 +199,7 @@ describe('SessionProcessor master turn worker', () => {
 		})
 
 		releaseFirstTurn()
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(
 			master.timeline.flatMap((message) =>
@@ -231,7 +229,7 @@ describe('SessionProcessor master turn worker', () => {
 			text: 'Initial 初始 🌱',
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
 		processor.enqueueUserSubmission('session', {
 			text: 'First queued 第一条 🌿',
 			userContext: [],
@@ -245,7 +243,7 @@ describe('SessionProcessor master turn worker', () => {
 		)
 
 		releaseFirstTurn()
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(
 			master.timeline.flatMap((message) =>
@@ -281,8 +279,8 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
-		const firstWorker = runtime.processing
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		const firstWorker = runtime.worker?.work
 
 		processor.enqueueUserSubmission('session', {
 			text: TEXT_TWO,
@@ -313,8 +311,8 @@ describe('SessionProcessor master turn worker', () => {
 			userContext: [],
 		})
 		await emptyWorker
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
-		await runtime.processing
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await runtime.worker?.work
 
 		expect(runtime.scheduler.queued).toEqual([])
 		expect(runtime.scheduler.active).toBeUndefined()
@@ -338,7 +336,7 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
 		processor.enqueueUserSubmission('session', {
 			text: TEXT_TWO,
 			userContext: [],
@@ -352,8 +350,8 @@ describe('SessionProcessor master turn worker', () => {
 
 		releaseFirstTurn!({ status: 'completed', text: TEXT_ONE })
 
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(3))
-		await runtime.processing
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(3))
+		await runtime.worker?.work
 
 		expect(reportTransientError).not.toHaveBeenCalled()
 		expect(master.pendingInputs).toEqual([])
@@ -379,7 +377,7 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await runtime.processing
+		await runtime.worker?.work
 
 		const [persistedSession] = (
 			store.persistSession.mock.calls as unknown as Array<[ChatSession]>
@@ -413,8 +411,8 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(prepare).toHaveBeenCalledTimes(1))
-		const worker = runtime.processing
+		await flushUntil(() => expect(prepare).toHaveBeenCalledTimes(1))
+		const worker = runtime.worker?.work
 		await processor.stopActiveTurn('session')
 		releasePrepare!({ dedupedItems: [] })
 		await worker
@@ -443,9 +441,9 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
 		await processor.stopActiveTurn('session')
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(compactionCoordinator.cancel).toHaveBeenCalledWith(
 			'session',
@@ -483,7 +481,7 @@ describe('SessionProcessor master turn worker', () => {
 			text: TEXT_ONE,
 			userContext: [],
 		})
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(messageFactory.reportFatalError).toHaveBeenCalledWith(
 			expect.anything(),
@@ -525,7 +523,6 @@ describe('SessionProcessor master turn worker', () => {
 			originalOperations: {},
 			originalToolTimings: {},
 			originalSessionUpdatedAt: session.updatedAt,
-			originalSessionIndexPosition: -1,
 			prefixLength: 1,
 			suffix: [],
 		}
@@ -548,7 +545,7 @@ describe('SessionProcessor master turn worker', () => {
 		)
 
 		processor.enqueueRegenerate(session.id, response.id)
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(master.timeline).toEqual(originalTimeline)
 		expect(messageFactory.reportFatalError).not.toHaveBeenCalled()
@@ -603,7 +600,6 @@ describe('SessionProcessor master turn worker', () => {
 			originalOperations: {},
 			originalToolTimings: {},
 			originalSessionUpdatedAt: session.updatedAt,
-			originalSessionIndexPosition: -1,
 			prefixLength: 1,
 			suffix: [suffix],
 		}
@@ -616,9 +612,9 @@ describe('SessionProcessor master turn worker', () => {
 		})
 
 		processor.enqueueRegenerate(session.id, target.id)
-		await vi.waitFor(() => expect(runTurn).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(runTurn).toHaveBeenCalledTimes(1))
 		await processor.stopActiveTurn(session.id)
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(master.timeline).toEqual([prefix, partial, suffix])
 		expect(messageFactory.removeIncompleteToolCalls).toHaveBeenCalledWith(
@@ -663,7 +659,6 @@ describe('SessionProcessor master turn worker', () => {
 			originalOperations: {},
 			originalToolTimings: {},
 			originalSessionUpdatedAt: session.updatedAt,
-			originalSessionIndexPosition: -1,
 			prefixLength: 1,
 			suffix: [suffix],
 		}
@@ -685,12 +680,12 @@ describe('SessionProcessor master turn worker', () => {
 		)
 
 		processor.enqueueRegenerate(session.id, target.id)
-		await vi.waitFor(() =>
+		await flushUntil(() =>
 			expect(store.persistSession).toHaveBeenCalledTimes(1),
 		)
 		await processor.stopActiveTurn(session.id)
 		releasePersist!()
-		await runtime.processing
+		await runtime.worker?.work
 
 		expect(messageOps.commitRegeneration).toHaveBeenCalledTimes(1)
 		expect(master.timeline).toEqual([prefix, replacement, suffix])

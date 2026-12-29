@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { Buffer } from 'node:buffer'
 import { describe, expect, it } from 'vitest'
+import { toArrayBuffer } from '~/utils/uint8array-to-arraybuffer'
 import {
 	AppSourceError,
 	assembleAppContent,
@@ -33,10 +34,7 @@ function reader(files: Record<string, FixtureFile>) {
 			const value = files[path]
 			if (!(value instanceof Uint8Array))
 				throw new Error(`missing binary file: ${path}`)
-			return value.buffer.slice(
-				value.byteOffset,
-				value.byteOffset + value.byteLength,
-			) as ArrayBuffer
+			return toArrayBuffer(value)
 		},
 	}
 	return { source, files, reads }

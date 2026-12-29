@@ -6,7 +6,7 @@
  * after snapshots), tool timings, and workspace-context deltas.
  *
  * The output mirrors what the plugin itself writes, so it can be dropped into
- * `.agents/nutstore-sync/sessions/<id>.json` and opened from the chat list.
+ * `.agents/nutstore-sync/sessions/v2/<bucket>/<id>.json` and opened from the chat list.
  * Every generated fixture is neutral abstract content (zh/en/emoji) — no real
  * notes, paths, or people.
  *
@@ -16,20 +16,19 @@
  *     [--mega 3] [--mega-chars 88000] [--oversized 1] \
  *     [--giant-bash 2] [--giant-bash-kb 900] [--giant-prompt 2] \
  *     [--subagents 0] \
- *     [--id session_stress-long-patch] [--title "压力测试…"] [--no-meta]
+ *     [--id session_stress-long-patch] [--title "压力测试…"]
  *
  * `--mega` adds a handful of giant patches whose before/after snapshots stay
  * under the diff budget (200k chars) so the full line diff really runs, while
  * `--oversized` adds patches beyond that budget to exercise the summarized
  * path. Both keep the patch payload itself thousands of lines long.
  */
-import { randomUUID, randomInt } from 'node:crypto'
-import { existsSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { randomUUID, randomInt, createHash } from 'node:crypto'
+import { mkdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { deflateRawSync } from 'node:zlib'
 
-const SESSIONS_DIR = join('.agents', 'nutstore-sync', 'sessions')
-const META_PATH = join('.agents', 'nutstore-sync', 'chat-meta.json')
+const SESSIONS_DIR = join('.agents', 'nutstore-sync', 'sessions', 'v2')
 /** Mirrors MAX_DIFF_TEXT_CHARS in src/ai/chat/messages/file-diff.ts. */
 const DIFF_TEXT_BUDGET = 200_000
 /**
@@ -68,16 +67,11 @@ function parseArgs(argv) {
 		subagents: 0,
 		id: 'session_stress-long-patch',
 		title: '压力测试：超长对话与海量补丁',
-		meta: true,
 	}
 	for (let i = 0; i < argv.length; i += 1) {
 		const token = argv[i]
 		if (!token.startsWith('--')) continue
 		const key = token.slice(2)
-		if (key === 'no-meta') {
-			args.meta = false
-			continue
-		}
 		const value = argv[i + 1]
 		i += 1
 		if (key === 'vault') args.vault = value
@@ -1071,43 +1065,15 @@ function buildSession({ args, random }) {
 	}
 }
 
-function updateMeta({ vault, id, title, createdAt, updatedAt }) {
-	const metaPath = join(vault, META_PATH)
-	if (!existsSync(metaPath))
-		return { updated: false, reason: 'chat-meta.json not found' }
-	let meta
-	try {
-		meta = JSON.parse(readFileSync(metaPath, 'utf8'))
-	} catch {
-		return { updated: false, reason: 'chat-meta.json is not valid JSON' }
-	}
-	meta.orderedSessionIds = [
-		id,
-		...(meta.orderedSessionIds ?? []).filter((item) => item !== id),
-	]
-	meta.sessions = meta.sessions ?? {}
-	meta.sessions[id] = { title, createdAt, updatedAt }
-	writeFileSync(metaPath, `${JSON.stringify(meta, null, 2)}\n`)
-	return { updated: true, metaPath }
-}
-
 const args = parseArgs(process.argv.slice(2))
 const random = createRandom(args.seed)
 const { session, title, megaStats, children } = buildSession({ args, random })
 
-const sessionsDir = join(args.vault, SESSIONS_DIR)
+const bucket = createHash('sha256').update(session.id).digest('hex')[0]
+const sessionsDir = join(args.vault, SESSIONS_DIR, bucket)
+mkdirSync(sessionsDir, { recursive: true })
 const outPath = join(sessionsDir, `${session.id}.json`)
 writeFileSync(outPath, `${JSON.stringify({ session, title }, null, 2)}\n`)
-
-const meta = args.meta
-	? updateMeta({
-			vault: args.vault,
-			id: session.id,
-			title,
-			createdAt: session.createdAt,
-			updatedAt: session.updatedAt,
-		})
-	: { updated: false, reason: 'disabled by --no-meta' }
 
 const master = session.subagents.master
 const parts = master.timeline.flatMap((message) => message.parts)
@@ -1155,7 +1121,6 @@ console.log(
 			megaPatches: megaStats,
 			megaCharsClamped: args.megaCharsClamped,
 			megaDiffBudget: DIFF_TEXT_BUDGET,
-			meta,
 		},
 		null,
 		2,

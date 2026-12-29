@@ -1,5 +1,5 @@
 import { App, Modal, Setting } from 'obsidian'
-import type { AIFileOperation } from '~/ai/tools/file-operation'
+import type { PermissionOperationSignature } from '~/ai/tools/file-operation'
 import type { PermissionRequest } from '~/ai/tools/permission-guard'
 import {
 	applyObsidianModalMountTarget,
@@ -9,7 +9,9 @@ import i18n from '~/i18n'
 
 export type AIPermissionResult = 'approve' | 'auto-approve-operation' | 'deny'
 
-function getOperationLabel(operation: AIFileOperation): string {
+export function getPermissionOperationLabel(
+	operation: PermissionOperationSignature,
+): string {
 	switch (operation) {
 		case 'copy':
 			return i18n.t('aiPermission.operations.copy')
@@ -25,6 +27,8 @@ function getOperationLabel(operation: AIFileOperation): string {
 			return i18n.t('aiPermission.operations.read')
 		case 'write':
 			return i18n.t('aiPermission.operations.write')
+		case 'settings:update':
+			return i18n.t('aiPermission.operations.updateSettings')
 	}
 }
 
@@ -49,7 +53,7 @@ export default class AIPermissionModal extends Modal {
 		const rowEl = this.contentEl.createDiv({ cls: ':uno: mb-2' })
 
 		rowEl.createEl('strong', {
-			text: getOperationLabel(this.request.fs.kind),
+			text: getPermissionOperationLabel(this.request.fs.kind),
 		})
 		rowEl.createEl('code', {
 			cls: ':uno: block mt-1 break-all',
@@ -68,7 +72,7 @@ export default class AIPermissionModal extends Modal {
 		const rowEl = this.contentEl.createDiv({ cls: ':uno: mb-2' })
 
 		rowEl.createEl('strong', {
-			text: getOperationLabel(this.request.fs.kind),
+			text: getPermissionOperationLabel(this.request.fs.kind),
 		})
 
 		rowEl.createDiv({
@@ -126,7 +130,10 @@ export default class AIPermissionModal extends Modal {
 	}
 
 	onOpen() {
-		this.setTitle(i18n.t('aiPermission.title'))
+		const isApp = this.request.scope === 'app'
+		this.setTitle(
+			i18n.t(isApp ? 'aiPermission.app.title' : 'aiPermission.title'),
+		)
 
 		const { contentEl } = this
 		contentEl.empty()
@@ -134,17 +141,22 @@ export default class AIPermissionModal extends Modal {
 		if (this.request.sessionTitle) {
 			contentEl.createEl('p', {
 				cls: ':uno: font-semibold',
-				text: i18n.t('aiPermission.sessionLabel', {
-					title: this.request.sessionTitle,
-				}),
+				text: i18n.t(
+					isApp ? 'aiPermission.app.label' : 'aiPermission.sessionLabel',
+					{
+						title: this.request.sessionTitle,
+					},
+				),
 			})
 		}
 
 		contentEl.createEl('p', {
-			text: i18n.t('aiPermission.message'),
+			text: i18n.t(isApp ? 'aiPermission.app.message' : 'aiPermission.message'),
 		})
 		contentEl.createEl('p', {
-			text: i18n.t('aiPermission.sessionScopeHint'),
+			text: i18n.t(
+				isApp ? 'aiPermission.app.scopeHint' : 'aiPermission.sessionScopeHint',
+			),
 		})
 		this.renderPurpose()
 

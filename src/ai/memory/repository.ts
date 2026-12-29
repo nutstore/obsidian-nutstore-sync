@@ -6,11 +6,13 @@ import {
 	editMemoryNote,
 	listMemoryEntries,
 	normalizeMemoryNotePath,
-	type MemoryEntry,
-	type MemoryEdit,
-	type MemoryEditResult,
-	type MemorySettings,
 } from './memory-note'
+import type {
+	MemoryEntry,
+	MemoryEdit,
+	MemoryEditResult,
+} from '~/ai/memory/memory-note'
+import type { MemorySettings } from '~/migrations/versioned-types'
 
 /** The writes go through the caller's filesystem so permission and undo apply. */
 export type MemoryNoteFileSystem = Pick<

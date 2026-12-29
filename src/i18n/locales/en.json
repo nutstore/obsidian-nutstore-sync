@@ -3,8 +3,14 @@
 		"filenameUnsupportedChars": "File {{path}} contains unsupported characters: {{chars}}"
 	},
 	"settings": {
+		"deviceReadFailed": "Could not read the device settings. Available settings are in use. Saving the current device settings will replace the unreadable file.",
+		"saveCurrentDeviceSettings": "Save current device settings",
+		"deviceSettingsSaved": "Device settings saved.",
+		"deviceSettingsSaveFailed": "Could not save the device settings. Please try again.",
 		"modules": {
 			"heading": "Module switches",
+			"syncHeading": "Sync module",
+			"aiHeading": "AI module",
 			"sync": "Enable synchronization",
 			"ai": "Enable AI",
 			"description": "Takes effect immediately. Turning off stops this module and preserves its settings and data."
@@ -34,7 +40,7 @@
 		},
 		"remoteDir": {
 			"name": "Remote directory",
-			"desc": "Which Nutstore folder this vault syncs with. Use the folder button to pick one visually.",
+			"desc": "Choose or create the folder containing this vault.",
 			"placeholder": "e.g. /MyNotes"
 		},
 		"login": {
@@ -45,7 +51,7 @@
 		"loginMode": {
 			"name": "Login mode",
 			"manual": "Manual input",
-			"sso": "Single sign-on"
+			"sso": "Sign in with Nutstore"
 		},
 		"enterpriseBaseUrl": {
 			"name": "Nutstore Enterprise",
@@ -74,8 +80,7 @@
 		"conflictStrategy": {
 			"name": "Conflict resolution strategy",
 			"desc": "Choose how to resolve file conflicts. \nNote: We recommend backing up important files before using auto-merge to prevent data loss.",
-			"noConflictMerge": "Conflict-free merge",
-			"diff3": "Auto merge (keep conflict markers)",
+			"nsConflict": "Merge when safe; keep both vault versions otherwise",
 			"localPriority": "Local priority (overwrite server)",
 			"serverPriority": "Server priority (overwrite local)"
 		},
@@ -90,12 +95,6 @@
 		"realtimeSync": {
 			"name": "Real-time sync",
 			"desc": "Automatically sync changes as soon as files are modified"
-		},
-		"syncMode": {
-			"name": "Sync mode",
-			"desc": "Loose mode is faster when you have many files: it skips files with the same name and size that were never synced. Strict mode compares everything.",
-			"strict": "Strict",
-			"loose": "Loose"
 		},
 		"syncPolicy": {
 			"name": "Sync policy",
@@ -304,10 +303,17 @@
 					"usage": "Credits"
 				},
 				"models": {
-					"title": "Available models",
 					"available": "Models available now",
 					"count": "{{count}} total",
 					"empty": "No available models.",
+					"modalities": {
+						"text": "Text",
+						"image": "Image",
+						"audio": "Audio",
+						"video": "Video",
+						"pdf": "PDF",
+						"file": "File"
+					},
 					"changes": "Model list changes",
 					"diffSummary": "+{{added}} added · −{{removed}} removed",
 					"refreshed": "Updated",
@@ -316,6 +322,7 @@
 				"usage": {
 					"button": "Overview",
 					"title": "Nutstore AI overview",
+					"overviewTitle": "Credits overview",
 					"description": "View quota usage or refresh the available model list.",
 					"refresh": "Refresh credits",
 					"refreshing": "Refreshing…",
@@ -326,6 +333,13 @@
 					"empty": "The service did not return quota or usage information.",
 					"updatedAt": "Updated {{time}}",
 					"availableCredit": "Credits available now",
+					"recharge": "Buy credits",
+					"claimPossible": "Monthly credits may be available",
+					"claimEstimate": "Estimated reward: {{credit}} credits",
+					"claim": "Claim monthly credits",
+					"claiming": "Claiming…",
+					"claimed": "Claimed {{credited}} credits",
+					"claimedWithDebt": "Claimed {{credited}} credits and applied {{repaid}} to outstanding charges",
 					"requestLimit": "Request limit",
 					"monthly": "Monthly credits",
 					"grant": "Granted credits",
@@ -344,6 +358,10 @@
 					"modelsFailed": "Failed to fetch Nutstore AI models: {{status}}",
 					"emptyModels": "Nutstore AI did not return any available models",
 					"usageFailed": "Failed to fetch Nutstore AI quota: {{status}}",
+					"claimFailed": "Could not claim monthly credits. Try again later.",
+					"claimUnavailable": "Monthly credits are temporarily unavailable",
+					"claimReauthorize": "Reauthorize Nutstore AI to claim monthly credits",
+					"claimMonthExpired": "That claim month has ended. Check the updated claim status.",
 					"refreshFailed": "Failed to refresh Nutstore AI models"
 				}
 			},
@@ -598,9 +616,9 @@
 			"bookmarksTitle": "Enable bookmark sync",
 			"bookmarksDesc": "Only {{configDir}}/bookmarks.json will be synced. Other config files are not affected.",
 			"warnTitle": "Enable full config directory sync?",
-			"warnSyncs": "What syncs: plugin settings (data.json), plugin binaries (main.js), themes, snippets, and all other config files.",
-			"warnExcludes": "Auto-excluded: {{configDir}}/plugins/**/node_modules, {{configDir}}/plugins/**/.git, and {{configDir}}/plugins/**/.pnpm-store.",
-			"warnConflict": "Conflict resolution: when both sides have changes, the more recently modified version wins and the other side is overwritten.",
+			"warnSyncs": "Syncs plugins, their settings, themes, snippets and other configuration files.",
+			"warnExcludes": "Automatically excludes node_modules, .git, and .pnpm-store under plugin directories. Nutstore Sync itself is synced as a regular plugin.",
+			"warnConflict": "With two-way sync and safe merging, you can resolve plugin and theme version conflicts before manual sync.",
 			"warnRisk": "Risks: running Obsidian on multiple devices simultaneously increases conflict risk; config changes may require restarting Obsidian to take effect.",
 			"warnPruned": "Rule `{{rule}}` excludes {{configDir}} itself, so the config folder won't sync. To sync the config folder, disable this rule in the filter rules first.",
 			"syncNotice": "Config folder won't sync: rule `{{rule}}` excludes {{configDir}}. Disable this rule first to sync it.",
@@ -646,7 +664,7 @@
 		"cache": {
 			"title": "Cache management",
 			"clearName": "Clear local cache",
-			"clearDesc": "Delete local cache data stored on this device only. This action cannot be undone and will require rebuilding the cache before the next sync. Your Nutstore data remains intact.",
+			"clearDesc": "Clear local caches for the current device, account, and remote folder without changing Nutstore files.",
 			"clear": "Clear",
 			"confirm": "Confirm clear",
 			"cleared": "Cache cleared successfully",
@@ -657,7 +675,7 @@
 				"confirm": "Confirm clear",
 				"syncRecordCache": {
 					"name": "Sync record cache",
-					"desc": "Tracks synchronization status for each file."
+					"desc": "After clearing it, the next sync runs without previous sync records."
 				},
 				"blobCache": {
 					"name": "File snapshot cache",
@@ -684,6 +702,12 @@
 		"message": "AI is requesting to perform the following file operations:",
 		"purpose": "Purpose",
 		"sessionScopeHint": "\"Auto-approve this operation\" only applies to this chat session and resets after restarting Obsidian.",
+		"app": {
+			"title": "App Permission Request",
+			"label": "App \"{{title}}\" is requesting permission",
+			"message": "This App is requesting to perform the following file operations:",
+			"scopeHint": "\"Auto-approve this operation\" persists for this App and can be revoked in App permissions."
+		},
 		"allowOnce": "Approve",
 		"alwaysAllow": "Auto-approve this operation",
 		"deny": "Deny",
@@ -729,9 +753,6 @@
 				"confirmBeforeDeleteInAutoSync": {
 					"name": "Confirm before auto delete"
 				},
-				"syncMode": {
-					"name": "Sync mode"
-				},
 				"conflictStrategy": {
 					"name": "Conflict strategy"
 				},
@@ -748,14 +769,25 @@
 	"sync": {
 		"error": {
 			"localPathNotFound": "Local path not found: {{path}}",
-			"mergeNotSupported": "This file type is currently not supported for merging",
-			"failedToAutoMerge": "Failed to auto merge",
-			"failedToUploadMerged": "Failed to upload merged content",
-			"requestsTooFrequent": "Requests too frequent, please wait a few minutes and try again",
+			"remotePathIsDirectory": "Cannot process: remote path is a directory: {{path}}",
+			"localPathIsDirectory": "Cannot process: local path is a directory: {{path}}",
+			"conflictCopyNotAllowed": "Cannot keep a conflict copy: conflict copies are not available for {{path}}",
+			"conflictRemoteSnapshotUnverified": "Cannot keep a conflict copy: cannot verify remote conflict snapshot: {{path}}",
+			"conflictCopyPathUnavailable": "Cannot create a conflict copy: path is unavailable: {{path}}",
+			"conflictCopyPathOccupied": "Cannot create a conflict copy: path is occupied: {{path}}",
+			"conflictCopyPathIsDirectory": "Cannot create a conflict copy: path is a directory: {{path}}",
+			"conflictLocalSnapshotChanged": "Cannot continue merging: local conflict snapshot changed during sync: {{path}}",
+			"conflictSnapshotChanged": "Cannot continue merging: conflict snapshot changed during sync: {{path}}",
+			"conflictCopyChanged": "Cannot continue merging: conflict copy changed during sync: {{path}}",
+			"conflictResolutionUnverified": "Cannot verify merge result: write verification failed for {{path}}",
+			"requestsTooFrequent": "Too many requests in a short time. Please try again shortly.",
 			"accountNotConfigured": "Nutstore account not configured. Please configure your account in settings first.",
-			"ssoTokenInvalid": "Login has expired. Please log in again in settings."
+			"ssoTokenInvalid": "Login has expired. Please log in again in settings.",
+			"skippedRemoteRemovalAfterFailedMove": "Skipped remote removal because a preceding move from this path failed",
+			"moveSourceChanged": "Remote file changed before the move",
+			"fileChanged": "The file changed during sync. It will be checked again on the next sync.",
+			"network": "Cannot reach Nutstore. Check your connection and retry."
 		},
-		"requestsTooFrequent": "Requests too frequent, plugin will resume sync at {{time}}",
 		"preparing": "📋 Preparing sync",
 		"preparation": {
 			"progressLabel": "Scan progress",
@@ -767,9 +799,8 @@
 			"loadingState": "Reading sync state…",
 			"scanningRemote": "Scanning remote directories…",
 			"checkingChanges": "Checking remote changes…",
-			"retryingRemote": "The server is busy. Retrying in 30 seconds…",
+			"retryingRemote": "Too many requests in a short time. Retrying automatically…",
 			"analyzing": "Analyzing file differences…",
-			"savingCache": "Saving the remote traversal cache…",
 			"traversalStats": "Scanned {{processed}} directories, {{queued}} queued, {{items}} items found",
 			"incrementalStats": "Processed {{changes}} remote changes"
 		},
@@ -777,6 +808,12 @@
 		"complete": "✅ Sync completed",
 		"completeWithFailed": "❌ Sync completed with {{failedCount}} failed tasks",
 		"failedWithError": "Sync failed with error: {{error}}",
+		"remoteRejected": "Nutstore rejected this sync (403). Sign in to Nutstore to check the reason.",
+		"remoteErrors": {
+			"TrafficRateExhausted": "Your Nutstore traffic quota is exhausted. Upgrade your account or retry after the quota recovers.",
+			"StorageSpaceExhausted": "The Nutstore storage space is exhausted. Upgrade your account or free remote space, then retry.",
+			"AccountExpired": "The Nutstore account or the target folder owner's account has expired. Renew it, then retry."
+		},
 		"incompleteScanAutoRetry": "The file scan could not finish completely. Sync stopped safely without changing any files. The plugin will try again at the next scheduled sync, or you can sync manually later.",
 		"incompleteScanManualRetry": "The file scan could not finish completely. Sync stopped safely without changing any files. Please try syncing manually later.",
 		"progress": "Sync progress: {{percent}}%",
@@ -787,6 +824,15 @@
 		"hideButton": "Hide",
 		"closeButton": "Close",
 		"showProgressButton": "Show sync progress",
+		"menuTitle": "Nutstore Sync",
+		"ignoreFile": "Ignore this file",
+		"ignoreFolder": "Ignore this folder",
+		"restoreSync": "Resume sync",
+		"removePathExclusion": "Remove this path’s exclusion rule",
+		"excludedByOtherRules": "Excluded by other filter rules",
+		"restoredSyncNotice": "Removed the exclusion rule for {{path}}. It will be checked at the next sync.",
+		"stillExcludedNotice": "Removed the exclusion rule for {{path}}. Other filter rules still exclude this path.",
+		"removePathExclusionFailed": "Failed to remove the exclusion rule",
 		"noRunYet": "No sync has run yet",
 		"percentComplete": "{{percent}}%",
 		"currentFile": "{{path}}",
@@ -802,7 +848,6 @@
 		"cancelling": "Stopping sync",
 		"cancellingHint": "Waiting for the current request to finish. Obsidian cannot abort an upload already sent. Sync will then stop and you can start again.",
 		"cancelled": "Sync cancelled",
-		"suggestUseClientForManyTasks": "Tip: When there are many sync tasks, we recommend using the Nutstore client for better performance and stability. The plugin is more suitable for mobile use!",
 		"fileOp": {
 			"createLocalDir": "Create local directory",
 			"createRemoteDir": "Create remote directory",
@@ -810,6 +855,7 @@
 			"download": "Download",
 			"filenameError": "Invalid path characters",
 			"merge": "Merge",
+			"moveRemote": "Move remote",
 			"removeLocal": "Remove local",
 			"removeRemote": "Remove remote",
 			"removeRemoteRecursively": "Remove remote recursively",
@@ -817,28 +863,32 @@
 			"upload": "Upload",
 			"noop": "Skip",
 			"cleanRecord": "Clean record",
+			"initialCheck": "Initial check",
 			"skip": "Skip"
 		},
 		"skipReason": {
 			"file-too-large": "File too large",
 			"folder-contains-ignored-items": "Folder contains ignored items",
-			"conflict-in-send-only-mode": "Both local and cloud changed; send-only mode preserved the cloud version",
-			"conflict-in-receive-only-mode": "Both local and cloud changed; receive-only mode preserved the local version",
+			"conflict-in-send-only-mode": "Could not safely replace the cloud version; send-only mode kept the cloud file",
+			"conflict-in-receive-only-mode": "Could not safely replace the local version; receive-only mode kept the local file",
 			"deleted-locally-but-changed-remotely": "Deleted locally, but the cloud has changes; skipped to protect cloud edits",
-			"deleted-remotely-but-changed-locally": "Deleted on the cloud, but local has changes; skipped to protect local edits"
+			"deleted-remotely-but-changed-locally": "Deleted on the cloud, but local has changes; skipped to protect local edits",
+			"path-type-conflict": "A file and a folder share a name. Rename one and retry.",
+			"path-case-conflict": "These names differ only in case or encoding. Rename one item and retry.",
+			"release-conflict": "Plugin or theme files were skipped. Check filters and size limits, or start a manual sync to choose a version.",
+			"manual-conflict": "Both versions were kept. Merge the edits manually or use “Choose sync options” to select a version."
 		},
 		"confirmModal": {
 			"title": "Sync confirmation",
 			"policyTitle": "Sync direction",
-			"policyBasis": "Compare each side with the last sync record. Without a record, loose mode treats files with the same path, type and size as identical; strict mode follows the selected policy.",
+			"policyBasis": "Files with matching names are checked automatically on first sync.",
 			"policyRecordNote": "Preserved or skipped items are not marked as synchronized; the next sync will evaluate them again against the sync record.",
 			"message": "Sync may modify or delete local files. Back up important files manually first. Conflicts may need manual resolution; the first sync processes all files and may take longer.",
-			"confirm": "Confirm sync",
 			"cancel": "Cancel",
 			"remoteDir": "Remote directory: {{dir}}",
 			"conflictTitle": "Conflict resolution",
 			"rulesTitle": "Sync rules",
-			"mergeFilesOnly": "Merging applies only to supported file types.",
+			"mergeFilesOnly": "Vault files that cannot merge get a conflict copy. Conflicting configuration and chat files are left unchanged.",
 			"priorityFilesOnly": "Determines the version of conflicting files only.",
 			"scope": "Applies to this sync only",
 			"condition": "Situation",
@@ -853,11 +903,35 @@
 				"receiveOnlyRevertLocalChanges": "Restore local and receive"
 			}
 		},
-		"partialScanTitle": "Partially synced"
+		"partialScanTitle": "Partially synced",
+		"needsAttention": "{{count}} items need attention",
+		"retry": "Retry sync",
+		"options": "Choose sync options",
+		"chooseFolder": "Choose the vault folder in Nutstore"
+	},
+	"release": {
+		"title": "Plugin and theme conflicts",
+		"plugins": "Plugin · {{name}}",
+		"themes": "Theme · {{name}}",
+		"local": "Local · {{version}}",
+		"remote": "Nutstore · {{version}}",
+		"incomplete": "Incomplete",
+		"unknown": "Unknown version",
+		"keepLocal": "Keep local",
+		"keepRemote": "Keep cloud",
+		"skip": "Skip once",
+		"skipAll": "Skip all once",
+		"exclude": "Always skip",
+		"overwriteRemote": "Replace the files on Nutstore with the local release.",
+		"overwriteLocal": "Replace local files with the release on Nutstore.",
+		"excludeHint": "Exclude {{dir}} on this device, including its settings.",
+		"tip": "To use different plugins or themes on each device, choose a different config folder under Obsidian Settings → Files and links, then restart.",
+		"apply": "Apply and sync",
+		"pending": "Plugin or theme conflicts ({{count}}). Start a manual sync to choose versions.",
+		"changed": "Release files changed or an earlier operation failed. Sync again."
 	},
 	"taskList": {
 		"title": "Sync task list",
-		"instruction": "Please review the tasks below. Click \"Continue\" to execute the selected tasks, or \"Cancel\" to skip this sync.",
 		"continue": "Continue ({{count}})",
 		"cancel": "Cancel"
 	},
@@ -871,17 +945,11 @@
 		"skipForNow": "Skip for now"
 	},
 	"failedTasks": {
-		"title": "Failed sync tasks",
-		"instruction": "The following tasks failed during sync:",
-		"taskName": "Task",
-		"localPath": "Local path",
-		"errorMessage": "Error",
-		"close": "Close"
-	},
-	"textAreaModal": {
-		"copy": "Copy",
-		"close": "Close",
-		"copied": "Text copied to clipboard"
+		"ignore": "Exclude from future syncs",
+		"ignored": "Excluded from sync",
+		"ignoredNotice": "Added {{path}} to filter rules",
+		"ignoreFailed": "Failed to add to filter rules",
+		"undo": "Undo"
 	},
 	"time": {
 		"justNow": "just now",
@@ -895,6 +963,7 @@
 		"openCommand": "Open chatbox",
 		"addToContext": "Add to AI context",
 		"newChat": "New chat",
+		"alreadyInNewChat": "Already in a new chat",
 		"setup": {
 			"continueEyebrow": "Continue setting up {{provider}}",
 			"progressLabel": "Provider setup progress",
@@ -944,7 +1013,7 @@
 				"baseUrlHint": "Leave empty to use the selected protocol's default endpoint. Compatible services usually require a URL.",
 				"apiKeyLabel": "API key",
 				"apiKeyPlaceholder": "Enter the key issued by the provider",
-				"apiKeyHint": "Sent only to this model provider; it is never synced to Nutstore.",
+				"apiKeyHint": "Synced with the Obsidian configuration directory.",
 				"corsLabel": "Allow browser cross-origin requests",
 				"corsHint": "Can improve streaming on supported providers. Leave disabled if the connection behaves unexpectedly.",
 				"modelsTitle": "Choose available models",
@@ -996,13 +1065,6 @@
 		"sessionDeleted": "Session deleted",
 		"exportSaved": "Session exported: {{fileName}}",
 		"exportFailed": "Failed to export session",
-		"conflictResolution": {
-			"action": "Resolve {{count}} conflict(s) with AI",
-			"prompt": "Resolve every merge conflict in the context file. Analyze both sides of each <<<<<<<, =======, and >>>>>>> block. Preserve useful, non-conflicting information from both sides, merge duplicate passages by meaning, and retain the existing Markdown structure, frontmatter, internal links, and writing style. Do not invent information that is not present in the file. If the two sides contradict each other, cannot both be true, and the file does not provide enough evidence to choose one, ask me a specific question in the chat and wait for my answer; do not modify the file or invent a compromise before I respond. Continue resolving the conflicts after receiving my answer. Remove every conflict marker when finished and verify that the result is coherent and complete. Modify only this file.",
-			"alreadyResolved": "The conflicts in this file are already resolved",
-			"modelUnavailable": "Configure a default AI provider and model first",
-			"failed": "Could not create an AI conflict-resolution session"
-		},
 		"exportDialog": {
 			"title": "Export session",
 			"description": "Export to a Markdown file in your vault.",
@@ -1028,7 +1090,6 @@
 		"exportMeta": {
 			"messageTime": "Time",
 			"emptyContent": "(no text content)",
-			"toolCalls": "Tool calls",
 			"toolName": "Tool name",
 			"toolCallId": "Tool call ID",
 			"duration": "Duration"
@@ -1077,7 +1138,6 @@
 				"params": "Params",
 				"result": "Result",
 				"queuedSubmissions": "Up next",
-				"contextArea": "Context",
 				"reasoning": "Reasoning",
 				"todoList": "Todo List",
 				"systemNotification": "System Notification",
@@ -1104,7 +1164,6 @@
 				"processingTools": "Processing Tools",
 				"noProvider": "No provider",
 				"noModel": "No model",
-				"taskDispatching": "Dispatching…",
 				"running": "Running",
 				"completed": "Completed",
 				"failed": "Failed",
@@ -1144,7 +1203,6 @@
 					"title": "Delete Message",
 					"userConfirm": "This will delete this message and all following AI responses and tool results. This action cannot be undone.",
 					"assistantConfirm": "This will delete this AI response. This action cannot be undone.",
-					"toolConfirm": "This will delete this tool result and remove the corresponding tool call from the AI message. This action cannot be undone.",
 					"toolRestoreWarning": "After deletion, these file changes can no longer be restored by recalling the message.",
 					"confirm": "Delete"
 				},
@@ -1162,9 +1220,7 @@
 					"title": "Recall Message",
 					"message": "This will put the message content back into the input box and recall this message plus all following messages in the current fragment. This action cannot be undone.",
 					"onlySecondTitle": "Confirm Recall Only",
-					"onlySecondMessage": "This will recall the message without restoring related file changes. This action cannot be undone. Continue?",
 					"restoreSecondTitle": "Confirm Recall and Restore",
-					"restoreSecondMessage": "This will recall the message and restore related file changes. This action cannot be undone. Continue?",
 					"restoreConfirm": "Recall and restore files",
 					"onlyConfirm": "Recall only"
 				}
@@ -1172,7 +1228,6 @@
 			"mcp": {
 				"button": "MCP servers",
 				"title": "MCP servers for this session",
-				"empty": "No MCP servers configured",
 				"toolCount": "{{count}} tools",
 				"notConnected": "not connected"
 			}
@@ -1185,14 +1240,13 @@
 			"noModel": "Select a model before sending",
 			"mentionFailed": "Could not add the referenced note.",
 			"unsupportedAttachmentType": "Unsupported file type: {{name}}",
-			"unknownTool": "Unknown tool: {{name}}",
 			"toolFieldRequired": "{{field}} is required",
 			"toolFieldTooLong": "{{field}} is too long",
 			"fileNotFound": "File not found: {{path}}",
-			"notFile": "Path is not a file: {{path}}",
 			"fileNotRead": "Editing failed — read {{path}} at least once before editing it.",
 			"sessionNotFound": "The target session no longer exists",
 			"corruptSessionFile": "A session file is corrupted and was skipped: {{path}}",
+			"unsupportedSessionSchemaVersion": "A session file was created by a newer plugin version and cannot be opened here: {{path}}",
 			"agentNotDispatchable": "Agent type cannot be dispatched: {{agentType}}",
 			"taskSessionUnavailable": "The task session or model configuration is no longer available",
 			"contextCompressionFailed": "Context compression returned no summary"
@@ -1213,7 +1267,6 @@
 			"filtered": "{{ count }} shown"
 		},
 		"labels": {
-			"execute": "Execute",
 			"action": "Action",
 			"localPath": "Local Path",
 			"remotePath": "Remote Path"
@@ -1241,6 +1294,10 @@
 	"apps": {
 		"openApp": "Open App",
 		"modify": "Continue editing",
+		"permissions": "Permissions",
+		"noAutoApprovedPermissions": "No auto-approved permissions",
+		"revokePermission": "Revoke",
+		"clearPermissions": "Revoke all",
 		"pin": "Pin to ribbon",
 		"unpin": "Unpin from ribbon",
 		"createApp": "Create App",
@@ -1280,5 +1337,86 @@
 		"close": "Close",
 		"view": "View details",
 		"summary": "{{count}} paths could not be scanned and were skipped. Their content on both devices is unchanged."
+	},
+	"conflictResolver": {
+		"title": "Conflict Resolver",
+		"openCommand": "Open conflict resolver",
+		"openAction": "Resolve conflict",
+		"openMenuAction": "Resolve conflict",
+		"syncNotice": "{{count}} conflict copy(s) created during sync.",
+		"syncNoticeAction": "Resolve",
+		"empty": "No conflicts",
+		"selectConflict": "Select a conflict",
+		"refresh": "Refresh",
+		"openList": "Conflict list",
+		"openFile": "Open file",
+		"badges": {
+			"copies": "{{count}} copies",
+			"copy": "1 copy",
+			"markers": "Markers",
+			"orphan": "Orphan",
+			"image": "Image",
+			"binary": "Binary"
+		},
+		"copyTab": "#{{index}} · {{label}}",
+		"progress": "{{resolved}} / {{total}}",
+		"prevHunk": "Previous conflict",
+		"nextHunk": "Next conflict",
+		"save": "Save",
+		"keepCurrent": "Keep Current",
+		"keepCopy": "Keep Copy",
+		"acceptAllCurrent": "Accept All Current",
+		"acceptAllIncoming": "Accept All Incoming",
+		"currentLabel": "Current",
+		"copyLabel": "Conflict Copy",
+		"incomingLabel": "Incoming",
+		"baseLabel": "Base",
+		"emptySide": "(empty)",
+		"blankLines": "({{count}} blank line(s))",
+		"removedHunk": "(removed)",
+		"showUnchanged": "Show {{count}} unchanged lines",
+		"hideUnchanged": "Collapse",
+		"bothLeftFirst": "Current + Copy",
+		"bothRightFirst": "Copy + Current",
+		"bothCurrentIncoming": "Current + Incoming",
+		"bothIncomingCurrent": "Incoming + Current",
+		"useThis": "Use This",
+		"dropBoth": "Drop Both",
+		"resizeSidebar": "Resize conflict list",
+		"edit": "Edit",
+		"showReference": "Show both versions",
+		"hideReference": "Hide both versions",
+		"revert": "Revert",
+		"change": "Change",
+		"choiceTags": {
+			"left": "Current",
+			"rightCopy": "Copy",
+			"rightIncoming": "Incoming",
+			"both": "Both",
+			"base": "Base",
+			"none": "Removed",
+			"custom": "Edited"
+		},
+		"identicalNotice": "The conflict copy has identical content to the current file.",
+		"trashCopy": "Move Copy to Trash",
+		"restoreOrphan": "Restore Original",
+		"trashOrphan": "Move to Trash",
+		"metaSize": "Size",
+		"metaModified": "Modified",
+		"metaDimensions": "Dimensions",
+		"loading": "Loading…",
+		"loadFailed": "Failed to load conflict",
+		"unverifiedCopy": "This file no longer matches its conflict copy name. Open it to review it manually.",
+		"savedNotice": "Conflict resolved",
+		"trashedNotice": "Conflict copy moved to trash",
+		"restoredNotice": "Original file restored",
+		"restoreCollision": "Cannot restore: path conflicts with {{path}}",
+		"externalChangeReloaded": "File changed externally; reloaded instead of overwriting."
+	},
+	"migration": {
+		"title": "Updating local data",
+		"settings": "Updating settings",
+		"sessions": "Importing conversations",
+		"sync": "Importing sync history"
 	}
 }

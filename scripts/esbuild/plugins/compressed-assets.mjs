@@ -85,6 +85,14 @@ export function compressedAssetsPlugin({
 				namespace: 'raw-text',
 				sideEffects: false,
 			}))
+			build.onResolve({ filter: /\.json\?lazy$/ }, (args) => ({
+				path: path.resolve(
+					args.resolveDir,
+					args.path.slice(0, -'?lazy'.length),
+				),
+				namespace: 'lazy-json',
+				sideEffects: false,
+			}))
 			build.onResolve({ filter: /^compressed-assets:runtime$/ }, () => ({
 				path: runtimeId,
 				namespace: 'compressed-assets',
@@ -141,6 +149,44 @@ export function compressedAssetsPlugin({
 			}
 			build.onLoad({ filter: /.*/, namespace: 'raw-text' }, load)
 			build.onLoad({ filter: /\.json$/, namespace: 'file' }, load)
+
+			/** @param {import('esbuild').OnLoadArgs} args */
+			async function loadLazyJson(args) {
+				const source = await fs.readFile(args.path, 'utf8')
+				// Validate and normalize at build time exactly like the eager JSON loader.
+				const text = JSON.stringify(JSON.parse(source.replace(/^\uFEFF/, '')))
+				const lazyFunction = (expression) =>
+					`let value;\nexport default function load() {\n\tif (value === undefined) value = ${expression};\n\treturn value;\n}\n`
+				if (!prod) {
+					return {
+						contents: lazyFunction(`JSON.parse(${JSON.stringify(text)})`),
+						loader: 'js',
+						watchFiles: [args.path],
+					}
+				}
+				const compressed = await deflateAsync(Buffer.from(text), {
+					numiterations: 15,
+				})
+				const encoded = encodeBase91(compressed)
+				const literal = JSON.stringify(encoded)
+				if (literal.length + 254 >= Buffer.byteLength(text)) {
+					return {
+						contents: lazyFunction(`JSON.parse(${JSON.stringify(text)})`),
+						loader: 'js',
+						watchFiles: [args.path],
+					}
+				}
+				return {
+					contents:
+						`import { decode } from '${runtimeId}';\n` +
+						lazyFunction(
+							`/* @__PURE__ */ JSON.parse(/* @__PURE__ */ decode(${literal}))`,
+						),
+					loader: 'js',
+					watchFiles: [args.path],
+				}
+			}
+			build.onLoad({ filter: /.*/, namespace: 'lazy-json' }, loadLazyJson)
 		},
 	}
 }

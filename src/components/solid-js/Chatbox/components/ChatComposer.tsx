@@ -124,17 +124,18 @@ export function ChatComposer(props: {
 						const row = document.win.createSpan()
 						row.className =
 							completion.type === 'command'
-								? 'ns-completion-row ns-completion-command'
+								? ':uno: ns-completion-row ns-completion-command flex items-center gap-2 w-full min-w-0 h-full overflow-hidden whitespace-nowrap'
 								: completion.detail
-									? 'ns-completion-row ns-completion-file'
-									: 'ns-completion-row'
+									? ':uno: ns-completion-row ns-completion-file flex items-center gap-2 w-full min-w-0 h-full overflow-hidden whitespace-nowrap'
+									: ':uno: ns-completion-row flex items-center gap-2 w-full min-w-0 h-full overflow-hidden whitespace-nowrap'
 						row.title =
 							completion.type === 'command'
 								? (completion.detail ?? completion.label)
 								: completion.label
 						if (completion.type !== 'command') {
 							const icon = row.appendChild(document.win.createSpan())
-							icon.className = 'ns-completion-icon'
+							icon.className =
+								':uno: flex items-center justify-center shrink-0 w-[18px] text-[var(--text-muted)] [&_svg]:size-4'
 							icon.setAttribute('aria-hidden', 'true')
 							setIcon(
 								icon,
@@ -142,13 +143,16 @@ export function ChatComposer(props: {
 							)
 						}
 						const text = row.appendChild(document.win.createSpan())
-						text.className = 'ns-completion-text'
+						text.className =
+							':uno: ns-completion-text flex items-center gap-2 min-w-0 flex-1 overflow-hidden whitespace-nowrap'
 						const label = text.appendChild(document.win.createSpan())
-						label.className = 'ns-completion-name'
+						label.className =
+							':uno: ns-completion-name block flex-[0_1_auto] max-w-full min-w-0 truncate text-size-[var(--font-ui-small)] leading-[20px]'
 						label.textContent = completion.displayLabel ?? completion.label
 						if (completion.detail) {
 							const detail = text.appendChild(document.win.createSpan())
-							detail.className = 'ns-completion-description'
+							detail.className =
+								':uno: ns-completion-description block flex-[0_1_45%] max-w-[45%] min-w-0 truncate text-size-[var(--font-ui-smaller)] leading-[18px] text-[var(--text-muted)]'
 							detail.textContent = completion.detail
 						}
 						return row

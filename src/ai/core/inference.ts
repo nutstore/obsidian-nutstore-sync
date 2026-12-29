@@ -1,4 +1,4 @@
-import type { AIModelConfig } from './types'
+import type { AIModelConfig } from '~/migrations/versioned-types'
 
 /** The configured model is the single source of truth for generation output, including context compression. */
 export function resolveModelOutputLimit(

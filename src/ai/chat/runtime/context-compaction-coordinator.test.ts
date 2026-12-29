@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { ChatSession } from '~/ai/chat/domain'
+import { flushUntil } from '@test/harness/async-scheduler'
+import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 import { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import {
@@ -7,7 +8,6 @@ import {
 	createContextCompactionRevision,
 	type ContextCompactionRequest,
 } from '~/ai/chat/runtime/context-compaction-coordinator'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
 
 const generateText = vi.hoisted(() => vi.fn())
 const NEUTRAL_TEXT = 'Hello 你好 🌿'
@@ -68,7 +68,6 @@ function createPressureState() {
 function createHarness() {
 	const store = {
 		persistSession: vi.fn(async () => undefined),
-		persistMetaAndIndex: vi.fn(async () => undefined),
 		upsertSessionIndexItem: vi.fn(),
 	}
 	return {
@@ -158,7 +157,7 @@ describe('ContextCompactionCoordinator', () => {
 		const originalRequest = request(session, agent, 'neutral-old-revision')
 
 		expect(coordinator.inspect(originalRequest)).toBe('ready')
-		await vi.waitFor(() => expect(generateText).toHaveBeenCalledTimes(1))
+		await flushUntil(() => expect(generateText).toHaveBeenCalledTimes(1))
 		await Promise.resolve()
 
 		await expect(
@@ -201,7 +200,7 @@ describe('ContextCompactionCoordinator', () => {
 
 		coordinator.inspect(compactionRequest)
 		const completion = coordinator.compact(compactionRequest)
-		await vi.waitFor(() => expect(finishProviderSetup).toBeDefined())
+		await flushUntil(() => expect(finishProviderSetup).toBeDefined())
 		cancelled = true
 		coordinator.cancel(session.id, agent.id)
 		finishProviderSetup!()

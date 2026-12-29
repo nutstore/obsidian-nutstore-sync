@@ -38,8 +38,8 @@ The `configDirSyncMode` setting is layered on top of the filter rules:
 
 - `none` excludes the whole config directory.
 - `bookmarks` excludes the config directory except `bookmarks.json`.
-- `all` adds no system rules: the config directory is included unless the
-  user's own rules exclude it. A rule that matches the config directory itself
-  (for example a catch-all hidden-path rule) still prunes the whole subtree, so
-  `all` can intentionally sync nothing from the config directory until that
-  rule is adjusted. The plugin warns about this before enabling `all`.
+- `all` allows the config directory subject to user filters and system
+  exclusions. Nutstore Sync participates as a regular plugin. Its sync settings
+  and WebDAV credentials are stored locally on each device. A rule that matches
+  the config directory itself can still prune the whole subtree. The plugin
+  warns about this before enabling `all`.

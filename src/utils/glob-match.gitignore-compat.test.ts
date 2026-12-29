@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest'
+import { SyncScope } from '~/sync/scope'
+import { computeEffectiveFilterRulesFromParts } from './config-dir-rules'
 import {
 	compileFilterRules,
-	type GlobFilterRule,
+	createPathInclusionChecker,
 	isPathIncluded,
 } from './glob-match'
+import type { GlobFilterRule } from '~/migrations/versioned-types'
 
 const sensitive = { caseSensitive: true }
 
@@ -238,5 +241,61 @@ describe('gitignore compatibility: path normalization', () => {
 	it('an empty rule has no effect', () => {
 		expect(decide('note.md', [rule(''), rule('   ')])).toBe(true)
 		expect(decide('笔记.md', [rule('\t')])).toBe(true)
+	})
+
+	it('keeps createPathInclusionChecker and SyncScope consistent with isPathIncluded on dot-segment aliases', () => {
+		const rules = [rule('/草稿📘/'), rule('/归档🌿')]
+		const compiled = compileFilterRules(rules)
+		const checker = createPathInclusionChecker(compiled)
+		const scope = new SyncScope(rules)
+
+		for (const [candidate, isDir] of [
+			['草稿📘/.', true],
+			['./草稿📘/.', true],
+			['草稿📘/./记录.md', false],
+			['笔记🌱/草稿📘/.', true],
+			['归档🌿/.', false],
+			['.', true],
+		] as const) {
+			const expected = isPathIncluded(candidate, compiled, isDir)
+			expect(checker(candidate, isDir), `checker(${candidate})`).toBe(expected)
+			expect(scope.allows(candidate, { isDir }), `scope(${candidate})`).toBe(
+				expected,
+			)
+		}
+		expect(scope.allows('草稿📘/.', { isDir: true })).toBe(false)
+	})
+
+	it('handles /u character classes safely, preserves leading ellipses, and anchors none-mode configDir to root', () => {
+		expect(() => compileFilterRules([rule('note-[z-a].md')])).not.toThrow()
+		expect(decide('note-m.md', [rule('note-[z-a].md')])).toBe(true)
+
+		expect(() => compileFilterRules([rule('doc-[\\.\\_].md')])).not.toThrow()
+		expect(decide('doc-..md', [rule('doc-[\\.\\_].md')])).toBe(false)
+		expect(decide('doc-_.md', [rule('doc-[\\.\\_].md')])).toBe(false)
+
+		expect(decide('doc-🌱.md', [rule('doc-[甲乙🌱].md')])).toBe(false)
+		expect(decide('doc-甲.md', [rule('doc-[甲乙🌱].md')])).toBe(false)
+		expect(decide('doc-丙.md', [rule('doc-[甲乙🌱].md')])).toBe(true)
+
+		// Leading `.../` must not be stripped like `./`.
+		expect(decide('.../笔记 🌱.md', [rule('.../笔记 🌱.md')])).toBe(false)
+		expect(decide('笔记 🌱.md', [rule('.../笔记 🌱.md')])).toBe(true)
+
+		// configDirSyncMode = 'none' must exclude only root `.obsidian`, not nested ones.
+		const effective = computeEffectiveFilterRulesFromParts(
+			'.obsidian',
+			'none',
+			{
+				rules: [],
+			},
+		)
+		const compiled = compileFilterRules(effective.rules)
+		expect(isPathIncluded('.obsidian/workspace.json', compiled, false)).toBe(
+			false,
+		)
+		expect(
+			isPathIncluded('嵌套目录/.obsidian/笔记 🌱.md', compiled, false),
+		).toBe(true)
 	})
 })

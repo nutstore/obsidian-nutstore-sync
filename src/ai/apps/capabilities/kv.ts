@@ -1,15 +1,7 @@
-import * as z from 'zod/mini'
-
-export type JsonValue =
-	null | boolean | number | string | JsonValue[] | { [key: string]: JsonValue }
+import type { JsonValue } from '~/migrations/versioned-types'
 export type AppKV = Record<string, JsonValue>
 export const MAX_KV_BYTES = 1_048_576
 export const MAX_VALUE_BYTES = 262_144
-
-export const appDataFileSchema = z.object({
-	schemaVersion: z.literal(1),
-	kv: z.record(z.string(), z.unknown()),
-})
 
 /** Reject lossy JSON values, cycles and prototype keys at every storage/bridge boundary. */
 export function jsonValue(value: unknown, depth = 0): JsonValue {

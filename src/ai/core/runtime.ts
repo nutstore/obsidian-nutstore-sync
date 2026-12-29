@@ -1,10 +1,10 @@
 import type { FilePart, ModelMessage, TextPart, UserModelMessage } from 'ai'
 import { getProviderResolver } from '../providers/registry'
-import {
+import type {
 	AIModelConfig,
 	AIModelProviderOverride,
 	AIProviderConfig,
-} from './types'
+} from '~/migrations/versioned-types'
 
 function resolveEffectiveProviderConfig(
 	provider: AIProviderConfig,

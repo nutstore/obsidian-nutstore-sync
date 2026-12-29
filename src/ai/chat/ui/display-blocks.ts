@@ -1,8 +1,12 @@
 import type {
 	AppUIMessage,
+	ChatAgentState,
 	ChatDisplayBlock,
-	ChatTodoItem,
 } from '~/ai/chat/types'
+import type {
+	ChatTodoItem,
+	ReversibleToolOp,
+} from '~/migrations/versioned-types'
 
 function todosFromMessage(message: AppUIMessage): ChatTodoItem[] | undefined {
 	for (let index = message.parts.length - 1; index >= 0; index -= 1) {
@@ -16,8 +20,8 @@ function todosFromMessage(message: AppUIMessage): ChatTodoItem[] | undefined {
 
 function buildMessageDisplayBlocks(
 	message: AppUIMessage,
-	toolTimings: import('~/ai/chat/types').ChatAgentState['toolTimings'],
-	operations: import('~/ai/chat/types').ReversibleToolOp[] = [],
+	toolTimings: ChatAgentState['toolTimings'],
+	operations: ReversibleToolOp[] = [],
 ) {
 	const blocks: ChatDisplayBlock[] = []
 	let content: Extract<ChatDisplayBlock, { kind: 'content' }>['parts'] = []
@@ -73,8 +77,8 @@ function buildMessageDisplayBlocks(
 
 export function projectTimelineMessageGroups(
 	messages: AppUIMessage[],
-	toolTimings: import('~/ai/chat/types').ChatAgentState['toolTimings'] = {},
-	operations: import('~/ai/chat/types').ChatAgentState['operations'] = {},
+	toolTimings: ChatAgentState['toolTimings'] = {},
+	operations: ChatAgentState['operations'] = {},
 ) {
 	return messages.flatMap((message) => {
 		if (message.role === 'system') return []

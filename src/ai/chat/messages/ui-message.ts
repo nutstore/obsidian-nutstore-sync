@@ -4,7 +4,6 @@ import type {
 	ProviderMetadata,
 	TextPart,
 	ToolCallPart,
-	DynamicToolUIPart,
 	UserModelMessage,
 } from 'ai'
 import { convertToModelMessages, type ToolSet } from 'ai'
@@ -13,11 +12,12 @@ import type {
 	AppUIMessagePart,
 	ChatAgentState,
 	ChatMessageMeta,
-	ChatTodoItem,
-	LegacyChatMessageRecord,
-	ReversibleToolOp,
-	WorkspaceContextDelta,
 } from '~/ai/chat/types'
+import type {
+	ChatTodoItem,
+	UserContextItem,
+	WorkspaceContextDelta,
+} from '~/migrations/versioned-types'
 import { serializeWorkspaceContext } from '~/ai/chat/context/workspace-context-serialization'
 import { MASTER_AGENT_ID } from '~/ai/chat/agents/registry'
 import { CHECKPOINT_PREAMBLE } from '~/ai/chat/prompts'
@@ -95,7 +95,7 @@ export function modelMessageToUIMessage(
 		meta?: ChatMessageMeta
 		isError?: boolean
 		workspaceContextDelta?: WorkspaceContextDelta[]
-		userContext?: LegacyChatMessageRecord['userContext']
+		userContext?: UserContextItem[]
 		todos?: ChatTodoItem[]
 	},
 ): AppUIMessage {
@@ -128,128 +128,6 @@ export function modelMessageToUIMessage(
 			...(options.isError ? { status: 'error' as const } : {}),
 		},
 		parts,
-	}
-}
-
-function toolOutputValue(output: unknown): unknown {
-	if (!output || typeof output !== 'object') return output
-	const value = output as Record<string, unknown>
-	if (
-		(value.type === 'text' || value.type === 'error-text') &&
-		typeof value.value === 'string'
-	) {
-		return value.value
-	}
-	if (value.type === 'json' || value.type === 'error-json') return value.value
-	return output
-}
-
-function legacyToolPart(
-	result: Record<string, unknown>,
-	toolCallId: string,
-	previous: DynamicToolUIPart | undefined,
-	isError: boolean,
-): DynamicToolUIPart {
-	const output = toolOutputValue(result.output)
-	const common = {
-		type: 'dynamic-tool' as const,
-		toolName:
-			typeof result.toolName === 'string'
-				? result.toolName
-				: (previous?.toolName ?? 'unknown-tool'),
-		toolCallId,
-		input: previous && 'input' in previous ? previous.input : undefined,
-	}
-	return isError
-		? {
-				...common,
-				state: 'output-error',
-				errorText:
-					typeof output === 'string'
-						? output
-						: (JSON.stringify(output) ?? String(output)),
-			}
-		: { ...common, state: 'output-available', output }
-}
-
-export function mergeLegacyToolRecord(
-	timeline: AppUIMessage[],
-	record: LegacyChatMessageRecord,
-	operations: Record<string, ReversibleToolOp[]>,
-) {
-	const rawParts = messageContentParts(record.message)
-	const targets: AppUIMessage[] = []
-	const orphanParts: DynamicToolUIPart[] = []
-	for (const rawPart of rawParts) {
-		if (!rawPart || typeof rawPart !== 'object') continue
-		const result = rawPart as Record<string, unknown>
-		if (
-			result.type !== 'tool-result' ||
-			typeof result.toolCallId !== 'string'
-		) {
-			continue
-		}
-		let target: AppUIMessage | undefined
-		for (let index = timeline.length - 1; index >= 0; index -= 1) {
-			const message = timeline[index]
-			const partIndex = message.parts.findIndex(
-				(part) =>
-					part.type === 'dynamic-tool' && part.toolCallId === result.toolCallId,
-			)
-			if (partIndex < 0) continue
-			const previous = message.parts[partIndex]
-			if (previous.type !== 'dynamic-tool') continue
-			message.parts[partIndex] = legacyToolPart(
-				result,
-				result.toolCallId,
-				previous,
-				Boolean(record.isError),
-			)
-			target = message
-			break
-		}
-		if (target) {
-			if (!targets.includes(target)) targets.push(target)
-		} else {
-			orphanParts.push(
-				legacyToolPart(
-					result,
-					result.toolCallId,
-					undefined,
-					Boolean(record.isError),
-				),
-			)
-		}
-	}
-
-	if (orphanParts.length) {
-		const orphanMessage: AppUIMessage = {
-			id: record.id,
-			role: 'assistant',
-			metadata: {
-				createdAt: record.createdAt,
-				...(record.isError ? { status: 'error' as const } : {}),
-			},
-			parts: orphanParts,
-		}
-		timeline.push(orphanMessage)
-		targets.push(orphanMessage)
-	}
-
-	const metadataTarget = targets[targets.length - 1]
-	if (metadataTarget) {
-		if (record.todos?.length) {
-			metadataTarget.parts.push({
-				type: 'data-todos',
-				data: { items: record.todos.map((todo) => ({ ...todo })) },
-			})
-		}
-		if (record.reversibleOps?.length) {
-			operations[metadataTarget.id] = [
-				...(operations[metadataTarget.id] ?? []),
-				...record.reversibleOps,
-			]
-		}
 	}
 }
 

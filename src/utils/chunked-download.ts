@@ -5,22 +5,33 @@ import { parseMobileAppDownloadFileChunkSize } from './download-chunk-size'
 import { writeLocalBinary } from './local-vault-io'
 import logger from './logger'
 import { mkdirsVault } from './mkdirs-vault'
+import { toArrayBuffer } from './uint8array-to-arraybuffer'
 
 export interface DownloadRemoteFileOptions {
 	vault: Vault
 	webdav: WebDAVClient
 	remotePath: string
 	localPath: string
-	remoteSize: number
+	expectedRemoteEtag: string | null
+	remoteSize?: number
 	mobileAppDownloadFileChunkSize?: string
+	/** Called immediately before replacing the local file. */
+	beforeWrite?: () => Promise<boolean>
 }
 
 export async function downloadRemoteFile(options: DownloadRemoteFileOptions) {
-	if (!Platform.isMobileApp) {
-		await downloadRemoteFileWhole(options)
-		return
+	if (!options.expectedRemoteEtag) throw new Error('Missing remote ETag')
+	if (
+		!Platform.isMobileApp ||
+		options.remoteSize === undefined ||
+		options.remoteSize <= 0
+	) {
+		return downloadRemoteFileWhole(options)
 	}
-	await downloadRemoteFileInChunks(options)
+	return downloadRemoteFileInChunks({
+		...options,
+		remoteSize: options.remoteSize,
+	})
 }
 
 export function bufferLikeToArrayBuffer(buffer: BufferLike): ArrayBuffer {
@@ -30,23 +41,52 @@ export function bufferLikeToArrayBuffer(buffer: BufferLike): ArrayBuffer {
 	return toArrayBuffer(buffer)
 }
 
+export async function readRemoteBinary(
+	webdav: WebDAVClient,
+	remotePath: string,
+	remoteSize?: number,
+	expectedRemoteEtag?: string | null,
+) {
+	const response = await webdav.customRequest(remotePath, { method: 'GET' })
+	if (response.status !== 200)
+		throw new Error(`Download failed with status ${response.status}`)
+	if (expectedRemoteEtag !== undefined)
+		validateEtag(response, expectedRemoteEtag)
+	const arrayBuffer = await response.arrayBuffer()
+	if (remoteSize !== undefined && arrayBuffer.byteLength !== remoteSize) {
+		throw new Error('Remote Size Not Match!')
+	}
+	return arrayBuffer
+}
+
+function validateEtag(
+	response: { headers: Pick<Headers, 'get'> },
+	expected: string | null,
+) {
+	if (!expected || response.headers.get('etag') !== expected)
+		throw new Error('Remote ETag changed while downloading')
+}
+
 async function downloadRemoteFileWhole({
 	vault,
 	webdav,
 	remotePath,
 	localPath,
 	remoteSize,
+	expectedRemoteEtag,
+	beforeWrite,
 }: DownloadRemoteFileOptions) {
-	const file = (await webdav.getFileContents(remotePath, {
-		format: 'binary',
-		details: false,
-	})) as BufferLike
-	const arrayBuffer = bufferLikeToArrayBuffer(file)
-	if (arrayBuffer.byteLength !== remoteSize) {
-		throw new Error('Remote Size Not Match!')
-	}
-	await mkdirsVault(vault, dirname(localPath))
+	const arrayBuffer = await readRemoteBinary(
+		webdav,
+		remotePath,
+		remoteSize,
+		expectedRemoteEtag,
+	)
+	await mkdirsVault(vault, dirname(normalizePath(localPath)))
+	if (beforeWrite && !(await beforeWrite()))
+		throw new Error('Local file changed while downloading')
 	await writeLocalBinary(vault, localPath, arrayBuffer)
+	return arrayBuffer
 }
 
 async function downloadRemoteFileInChunks({
@@ -55,15 +95,12 @@ async function downloadRemoteFileInChunks({
 	remotePath,
 	localPath,
 	remoteSize,
+	expectedRemoteEtag,
 	mobileAppDownloadFileChunkSize,
-}: DownloadRemoteFileOptions) {
+	beforeWrite,
+}: DownloadRemoteFileOptions & { remoteSize: number }) {
 	const normalizedLocalPath = normalizePath(localPath)
 	await mkdirsVault(vault, dirname(normalizedLocalPath))
-
-	if (remoteSize === 0) {
-		await writeLocalBinary(vault, normalizedLocalPath, new ArrayBuffer(0))
-		return
-	}
 
 	const chunkSize = parseMobileAppDownloadFileChunkSize(
 		mobileAppDownloadFileChunkSize,
@@ -84,12 +121,14 @@ async function downloadRemoteFileInChunks({
 		const response = await webdav.customRequest(remotePath, {
 			method: 'GET',
 			headers: {
+				...(expectedRemoteEtag ? { 'If-Range': expectedRemoteEtag } : {}),
 				Range: `bytes=${offset}-${end}`,
 			},
 		})
 		if (response.status !== 206) {
 			throw new Error(`Range download failed with status ${response.status}`)
 		}
+		validateEtag(response, expectedRemoteEtag)
 		const chunk = await response.arrayBuffer()
 		const expectedLength = end - offset + 1
 		if (chunk.byteLength !== expectedLength) {
@@ -108,15 +147,9 @@ async function downloadRemoteFileInChunks({
 	if (offset !== remoteSize) {
 		throw new Error('Remote Size Not Match!')
 	}
+	if (beforeWrite && !(await beforeWrite()))
+		throw new Error('Local file changed while downloading')
 	await writeLocalBinary(vault, normalizedLocalPath, content)
 	logger.info(`[ChunkedDownload] done ${remotePath} (${chunkIndex} chunks)`)
-}
-
-function toArrayBuffer(buf: Uint8Array): ArrayBuffer {
-	if (!(buf.buffer instanceof ArrayBuffer)) {
-		const copy = new ArrayBuffer(buf.byteLength)
-		new Uint8Array(copy).set(buf)
-		return copy
-	}
-	return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength)
+	return content
 }

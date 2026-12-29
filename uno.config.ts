@@ -1,11 +1,4 @@
-import {
-	defineConfig,
-	presetIcons,
-	presetWind3,
-	transformerCompileClass,
-} from 'unocss'
-
-const isDevelopment = process.env.NODE_ENV === 'development'
+import { defineConfig, presetIcons, presetWind3 } from 'unocss'
 
 export default defineConfig({
 	content: {
@@ -34,13 +27,6 @@ export default defineConfig({
 			],
 		],
 	],
-	transformers: isDevelopment
-		? []
-		: [
-				transformerCompileClass({
-					classPrefix: 'ns-',
-				}),
-			],
 	presets: [
 		presetIcons({
 			collections: {

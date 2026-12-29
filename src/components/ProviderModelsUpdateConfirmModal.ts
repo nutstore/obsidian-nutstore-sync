@@ -1,5 +1,8 @@
 import { App, Modal, Setting } from 'obsidian'
-import { AIModelConfig, AIProviderConfig } from '~/ai/core/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 import i18n from '~/i18n'
 
 export default class ProviderModelsUpdateConfirmModal extends Modal {

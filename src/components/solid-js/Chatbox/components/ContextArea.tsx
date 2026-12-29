@@ -1,5 +1,5 @@
 import { For, Show } from 'solid-js'
-import type { UserContextItem } from '~/ai/chat/context/user-context'
+import type { UserContextItem } from '~/migrations/versioned-types'
 import { t } from '../../i18n'
 
 function basename(path: string): string {
@@ -118,11 +118,11 @@ export function ContextArea(props: {
 }) {
 	return (
 		<Show when={props.items.length > 0}>
-			<div class="ns-context-pill-list">
+			<div class=":uno: ns-context-pill-list flex flex-wrap gap-1.5">
 				<For each={props.items}>
 					{(item, index) => (
 						<div
-							class="ns-context-pill"
+							class=":uno: ns-context-pill inline-flex items-center gap-1.25 max-w-48 px-2 py-0.5 border border-solid border-[var(--background-modifier-border)] rounded-full bg-[var(--background-secondary)] text-[var(--text-muted)] text-size-[var(--font-ui-smaller)] leading-[1.4]"
 							title={
 								item.type === 'selection'
 									? item.selectedText

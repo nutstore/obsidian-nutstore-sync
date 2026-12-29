@@ -3,10 +3,8 @@
 import { writeFile } from 'node:fs/promises'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import {
-	aiProviderDefinitionsSchema,
-	type AIProviderDefinitions,
-} from '../src/ai/core/types.ts'
+import { aiProviderDefinitionsSchema } from '../src/migrations/versioned-types/providers/index.ts'
+import type { AIProviderDefinitions } from '../src/migrations/versioned-types/providers/index.ts'
 
 const SOURCE_URL = 'https://models.dev/api.json'
 const TARGET_PATH = path.resolve(

@@ -8,7 +8,16 @@ import {
 	type ToolSet,
 } from 'ai'
 import type { App } from 'obsidian'
-import type { ChatSession } from '~/ai/chat/domain'
+import type {
+	ChatSession,
+	ChatAgentState,
+	ChatMessageMeta,
+	AppToolMetadata,
+} from '~/ai/chat/types'
+import type {
+	AIModelConfig,
+	AIProviderConfig,
+} from '~/migrations/versioned-types'
 import type { MessageFactory } from '~/ai/chat/messages/message-factory'
 import { messageToText } from '~/ai/chat/messages/message-utils'
 import {
@@ -24,7 +33,6 @@ import type { SessionRuntimeState } from '~/ai/chat/runtime/chat-state'
 import { resolveSummaryContext } from '~/ai/chat/runtime/context-compression'
 import type { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
 import type { SessionStore } from '~/ai/chat/session/session-store'
-import type { ChatAgentState, ChatMessageMeta } from '~/ai/chat/types'
 import {
 	prepareMessagesForModel,
 	resolveLanguageModel,
@@ -36,11 +44,6 @@ import {
 	type ToolCallRepeatState,
 } from '~/ai/core/tool-call-repeat'
 import type { TaskOrigin } from '~/ai/chat/runtime/master-turn-scheduler'
-import type {
-	AIModelConfig,
-	AIProviderConfig,
-	AppToolMetadata,
-} from '~/ai/core/types'
 import type { RecordMetadataFn } from '~/ai/tools/tool-context'
 import {
 	createViewImageAttachmentMessage,
@@ -136,7 +139,7 @@ export class AgentRunner {
 		const projector = new AgentEventProjector({
 			session,
 			agent,
-			runtime: options.runtime,
+			turn: options.runtime?.scheduler.active,
 			store: this.store,
 			messageFactory: this.messageFactory,
 			notify: this.notify,

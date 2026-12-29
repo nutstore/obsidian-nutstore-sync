@@ -1,25 +1,29 @@
-import { existsLocalPath, readLocalBinary } from '~/utils/local-vault-io'
-import { BaseTask, toTaskError } from './task.interface'
+import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
+import i18n from '~/i18n'
+import { BaseTask, type BaseTaskOptions, toTaskError } from './task.interface'
 
 export default class PushTask extends BaseTask {
+	constructor(
+		readonly options: BaseTaskOptions & { expectedRemoteEtag?: string | null },
+	) {
+		super(options)
+	}
+
 	async exec() {
 		try {
-			const exists = await existsLocalPath(this.vault, this.localPath)
-			if (!exists) {
-				throw new Error('cannot find file in local fs: ' + this.localPath)
-			}
-
-			const content = await readLocalBinary(this.vault, this.localPath)
+			const local = await statVaultItem(this.vault, this.localPath, {
+				adapterOnly: true,
+			})
+			if (!local || local.isDir)
+				throw new Error(i18n.t('sync.error.fileChanged'))
+			const content = await readStableLocalBytes(this.vault, local)
+			if (!content) throw new Error(i18n.t('sync.error.fileChanged'))
+			await this.capture(content, local)
 			this.logger.info(
 				`[PushTask] ${this.localPath} → ${this.remotePath} (${content.byteLength} bytes)`,
 			)
-			const res = await this.webdav.putFileContents(this.remotePath, content, {
-				overwrite: true,
-			})
-			if (!res) {
-				throw new Error('Upload failed')
-			}
-			return { success: res }
+			await this.uploadFile(content, this.options.expectedRemoteEtag)
+			return { success: true } as const
 		} catch (e) {
 			this.logger.error(`[PushTask] failed: ${this.localPath}`, e)
 			return { success: false, error: toTaskError(e, this) }

@@ -1,0 +1,560 @@
+/* Provider setup & editor stepper — stateful, form, and container-query rules. */
+.ns-provider-stepper {
+	box-sizing: border-box;
+	container: provider-setup / inline-size;
+	width: 100%;
+	height: 100%;
+	min-height: 0;
+	overflow-y: auto;
+	padding: 16px 20px 8px;
+	background: var(--background-primary);
+}
+
+.ns-provider-stepper__shell {
+	width: min(100%, 560px);
+	margin: 0 auto;
+	animation: ns-fade-up 180ms ease-out both;
+}
+
+.ns-provider-stepper__progress-item.is-current {
+	color: var(--text-normal);
+}
+
+.ns-provider-stepper__progress-item.is-current
+	.ns-provider-stepper__progress-index {
+	border-color: var(--interactive-accent);
+	background: var(--interactive-accent);
+	color: var(--text-on-accent);
+}
+
+.ns-provider-stepper__progress-item.is-complete {
+	color: var(--text-muted);
+}
+
+.ns-provider-stepper__progress-item.is-complete
+	.ns-provider-stepper__progress-index {
+	border-color: var(--ns-accent-border-strong);
+	background: var(--ns-accent-bg-primary);
+	color: var(--interactive-accent);
+}
+
+.ns-provider-stepper__panel {
+	padding-top: 20px;
+	border-top: 1px solid var(--background-modifier-border);
+	animation: ns-fade-up 180ms 40ms ease-out both;
+}
+
+/* Inputs & focus ring */
+.ns-provider-stepper
+	:is(
+		.ns-provider-stepper__provider-search input,
+		.ns-provider-stepper__field input,
+		.ns-provider-stepper__field select,
+		.ns-provider-stepper__model-search,
+		.ns-provider-stepper__inline-form input
+	) {
+	box-sizing: border-box;
+	width: 100%;
+	min-height: 2.25rem;
+	padding: 0.45rem 0.65rem;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-modifier-form-field);
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	box-shadow: none;
+}
+
+.ns-provider-stepper .ns-provider-stepper__provider-search input {
+	appearance: none;
+	-webkit-appearance: none;
+	display: block;
+	height: 2.25rem;
+	margin: 0;
+	padding: 0.4rem 0.7rem 0.4rem 2rem;
+	line-height: 1.35;
+}
+
+.ns-provider-stepper__provider-search input::placeholder {
+	color: var(--text-faint);
+}
+
+.ns-provider-stepper
+	:is(
+		.ns-provider-stepper__provider-search input,
+		.ns-provider-stepper__field input,
+		.ns-provider-stepper__field select,
+		.ns-provider-stepper__model-search,
+		.ns-provider-stepper__inline-form input
+	):focus {
+	border-color: var(--interactive-accent);
+	outline: none;
+	box-shadow: var(--ns-accent-ring);
+}
+
+.ns-provider-stepper__provider-search input::-webkit-search-decoration,
+.ns-provider-stepper__provider-search input::-webkit-search-cancel-button {
+	-webkit-appearance: none;
+}
+
+/* Full-height scrollable step modes */
+.ns-provider-stepper.is-provider-picker {
+	container-type: size;
+	overflow: hidden;
+}
+
+.ns-provider-stepper.is-custom-detail {
+	overflow: hidden;
+}
+
+.ns-provider-stepper:is(.is-provider-picker, .is-custom-detail)
+	.ns-provider-stepper__shell {
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+
+.ns-provider-stepper:is(.is-provider-picker, .is-custom-detail)
+	.ns-provider-stepper__panel,
+.is-custom-detail
+	:is(.ns-provider-stepper__form, .ns-provider-stepper__models) {
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: column;
+	min-height: 0;
+}
+
+.is-provider-picker
+	:is(
+		.ns-provider-stepper__provider-picker,
+		.ns-provider-stepper__provider-options
+	) {
+	flex: 1 1 0;
+	min-height: 0;
+}
+
+.is-provider-picker .ns-provider-stepper__provider-options {
+	grid-auto-rows: min-content;
+}
+
+.ns-provider-stepper:is(.is-provider-picker, .is-custom-detail)
+	:is(.ns-provider-stepper__provider-search, .ns-provider-stepper__actions) {
+	flex-shrink: 0;
+}
+
+/* Choice & provider cards */
+.ns-provider-stepper
+	button:is(
+		.ns-provider-stepper__provider-option,
+		.ns-provider-stepper__choice
+	) {
+	display: flex;
+	align-items: center;
+	width: 100%;
+	height: auto;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	box-shadow: none;
+	color: var(--text-normal);
+	text-align: left;
+	white-space: normal;
+	cursor: pointer;
+	transition:
+		border-color 140ms ease,
+		background-color 140ms ease,
+		transform 140ms ease;
+}
+
+.ns-provider-stepper button.ns-provider-stepper__provider-option {
+	gap: 0.6rem;
+	min-height: 3.7rem;
+	padding: 0.65rem 0.7rem;
+}
+
+.ns-provider-stepper button.ns-provider-stepper__choice {
+	gap: 12px;
+	min-height: 88px;
+	padding: 16px;
+	font-size: var(--font-ui-small);
+}
+
+.ns-provider-stepper
+	button:is(
+		.ns-provider-stepper__provider-option,
+		.ns-provider-stepper__choice
+	):is(:hover, :focus-visible) {
+	border-color: var(--ns-accent-border-strong);
+	background: var(--ns-accent-bg-soft);
+}
+
+.ns-provider-stepper
+	button.ns-provider-stepper__choice:is(:hover, :focus-visible) {
+	transform: translateY(-1px);
+}
+
+.ns-provider-stepper__provider-option > .svg-icon {
+	flex: 0 0 auto;
+	color: var(--text-faint);
+}
+
+.ns-provider-stepper__provider-avatar,
+.ns-provider-stepper__choice-icon,
+.ns-provider-stepper__hero-icon {
+	display: flex;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	border: 1px solid var(--ns-accent-border);
+	color: var(--interactive-accent);
+}
+
+.ns-provider-stepper__provider-avatar,
+.ns-provider-stepper__choice-icon {
+	border-radius: var(--radius-l);
+	background: var(--ns-accent-bg-primary);
+}
+
+.ns-provider-stepper__provider-avatar {
+	width: 2rem;
+	height: 2rem;
+	font-size: var(--font-ui-smaller);
+	font-weight: 700;
+	line-height: 1;
+}
+
+.ns-provider-stepper__choice-icon {
+	width: 36px;
+	height: 36px;
+}
+
+.ns-provider-stepper__choice-icon .ns-provider-stepper__nutstore-logo {
+	width: 1.25rem;
+	height: 1.25rem;
+}
+
+.ns-provider-stepper__hero-icon {
+	width: 3.4rem;
+	height: 3.4rem;
+	border-radius: var(--radius-xl);
+	background: var(--ns-hero-icon-bg);
+	box-shadow: var(--ns-hero-icon-shadow);
+}
+
+.ns-provider-stepper__hero-icon .ns-provider-stepper__nutstore-logo {
+	width: 1.75rem;
+	height: 1.75rem;
+}
+
+.ns-provider-stepper__nutstore-logo > svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+/* Copy, benefits, surfaces & buttons */
+.ns-provider-stepper__copy p {
+	margin: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.6;
+	overflow-wrap: anywhere;
+}
+
+.ns-provider-stepper__benefits {
+	display: grid;
+	gap: 0.4rem;
+	margin: 0;
+	padding: 0;
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.5;
+	list-style: none;
+	text-align: left;
+}
+
+.ns-provider-stepper__benefits li {
+	position: relative;
+	padding-left: 1.15rem;
+}
+
+.ns-provider-stepper__benefits li::before {
+	position: absolute;
+	top: 0.5rem;
+	left: 0;
+	width: 0.38rem;
+	height: 0.38rem;
+	border-radius: 999px;
+	background: var(--interactive-accent);
+	content: '';
+}
+
+.ns-provider-stepper__code {
+	border: 1px dashed var(--ns-accent-border-strong);
+	background: var(--ns-accent-bg-soft);
+}
+
+.ns-provider-stepper__surface {
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--ns-surface-muted);
+}
+
+.ns-provider-stepper button.ns-provider-stepper__button {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	gap: 0.4rem;
+	min-height: 2.2rem;
+	padding-inline: 0.8rem;
+	white-space: normal;
+}
+
+.ns-provider-stepper button.ns-provider-stepper__button.is-secondary {
+	border-color: var(--background-modifier-border);
+	background: transparent;
+	color: var(--text-muted);
+	box-shadow: none;
+}
+
+.ns-provider-stepper
+	button.ns-provider-stepper__button.is-secondary:hover:not(:disabled) {
+	border-color: var(--background-modifier-border-hover);
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.ns-provider-stepper
+	button:is(
+		.ns-provider-stepper__button,
+		.ns-provider-stepper__choice
+	):disabled {
+	cursor: not-allowed;
+	opacity: 0.55;
+}
+
+.ns-provider-stepper .ns-provider-stepper__selected-models button {
+	display: inline-flex;
+	flex: 0 0 auto;
+	align-items: center;
+	justify-content: center;
+	padding: 0.25rem;
+	border: none;
+	background: transparent;
+	color: var(--text-faint);
+	box-shadow: none;
+}
+
+.ns-provider-stepper .ns-provider-stepper__selected-models button:hover {
+	color: var(--text-error);
+}
+
+/* DiscoveredModelsDialog option rows */
+.ns-provider-stepper__model-option {
+	display: flex;
+	align-items: center;
+	gap: 0.55rem;
+	min-width: 0;
+	padding: 0.55rem 0.6rem;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: var(--radius-m);
+	background: var(--background-primary);
+	cursor: pointer;
+}
+
+.ns-provider-stepper__model-option.is-added {
+	cursor: default;
+	opacity: 0.68;
+}
+
+.ns-provider-stepper__model-option > input {
+	flex: 0 0 auto;
+}
+
+.ns-provider-stepper__model-option > span {
+	display: flex;
+	flex: 1 1 auto;
+	flex-direction: column;
+	gap: 0.08rem;
+	min-width: 0;
+}
+
+.ns-provider-stepper__model-option strong {
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	font-weight: var(--font-semibold);
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+}
+
+.ns-provider-stepper__model-option span span {
+	color: var(--text-faint);
+	font-family: var(--font-monospace);
+	font-size: var(--ns-text-xs);
+	line-height: 1.35;
+	overflow-wrap: anywhere;
+}
+
+.ns-provider-stepper__model-option em {
+	flex: 0 0 auto;
+	color: var(--interactive-accent);
+	font-size: var(--ns-text-xs);
+	font-style: normal;
+	font-weight: 700;
+}
+
+.ns-provider-stepper__summary dt {
+	color: var(--text-muted);
+	font-size: var(--ns-text-xs);
+	font-weight: var(--font-semibold);
+	line-height: 1.3;
+}
+
+.ns-provider-stepper__summary dd {
+	margin: 0;
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.45;
+	overflow-wrap: anywhere;
+}
+
+.ns-provider-stepper__review-note {
+	background: color-mix(
+		in srgb,
+		var(--color-green) 8%,
+		var(--background-secondary)
+	);
+}
+
+.ns-provider-stepper__error {
+	border: 1px solid var(--ns-error-border);
+	background: var(--ns-error-bg);
+}
+
+/* Container & responsive adjustments */
+@container provider-setup (max-width: 440px) {
+	.ns-provider-stepper__progress-item {
+		flex-direction: column;
+		gap: 0.25rem;
+		align-items: flex-start;
+	}
+
+	.ns-provider-stepper__progress-label {
+		padding: 0;
+	}
+
+	.ns-provider-stepper__panel {
+		padding-top: 16px;
+	}
+
+	.ns-provider-stepper__choices,
+	.ns-provider-stepper__summary,
+	.ns-provider-stepper__provider-options,
+	.ns-provider-stepper__inline-form {
+		grid-template-columns: 1fr;
+	}
+
+	.ns-provider-stepper button.ns-provider-stepper__choice {
+		min-height: 0;
+	}
+
+	.ns-provider-stepper__model-toolbar {
+		flex-direction: column;
+	}
+
+	.ns-provider-stepper__actions {
+		flex-direction: column-reverse;
+		align-items: stretch;
+	}
+
+	.ns-provider-stepper button.ns-provider-stepper__button {
+		width: 100%;
+	}
+}
+
+@container provider-setup (max-height: 440px) {
+	.is-provider-picker .ns-provider-stepper__heading {
+		gap: 0.2rem;
+		margin-bottom: 0.4rem;
+	}
+
+	.is-provider-picker .ns-provider-stepper__title {
+		font-size: 20px;
+	}
+
+	.is-provider-picker .ns-provider-stepper__description {
+		line-height: 1.3;
+	}
+
+	.is-provider-picker .ns-provider-stepper__progress {
+		margin-bottom: 0.4rem;
+	}
+
+	.is-provider-picker .ns-provider-stepper__provider-picker {
+		gap: 0.4rem;
+	}
+}
+
+@container provider-setup (max-height: 380px) {
+	.is-provider-picker
+		:is(
+			.ns-provider-stepper__description,
+			.ns-provider-stepper__progress-label
+		) {
+		display: none;
+	}
+}
+
+@container provider-setup (max-height: 280px) {
+	.is-provider-picker .ns-provider-stepper__progress {
+		display: none;
+	}
+}
+
+@media (max-height: 600px) {
+	.ns-provider-stepper {
+		padding: 12px 16px 8px;
+	}
+
+	.ns-provider-stepper__heading {
+		gap: 0.2rem;
+		margin-bottom: 0.5rem;
+	}
+
+	.ns-provider-stepper__title {
+		font-size: 20px;
+	}
+
+	.ns-provider-stepper__description {
+		line-height: 1.35;
+	}
+
+	.ns-provider-stepper__progress {
+		margin-bottom: 0.5rem;
+	}
+
+	.ns-provider-stepper__panel {
+		padding-top: 8px;
+	}
+}
+
+@media (max-width: 600px) {
+	.modal.provider-editor-modal .ns-provider-stepper {
+		padding: 0 16px max(8px, var(--safe-area-inset-bottom));
+	}
+
+	.modal.provider-editor-modal .ns-provider-stepper__heading {
+		margin-bottom: 0.8rem;
+	}
+
+	.modal.provider-editor-modal .ns-provider-stepper__title {
+		font-size: 20px;
+		line-height: 1.3;
+	}
+
+	.modal.provider-editor-modal .ns-provider-stepper__progress {
+		gap: 0.5rem;
+		margin-bottom: 0.8rem;
+	}
+}

@@ -1,7 +1,7 @@
 import { cloneDeep } from 'es-toolkit/compat'
 import { Modal, Notice, Setting, type TextComponent } from 'obsidian'
 import { resolvePresetModel } from '~/ai/catalog/fetch-models'
-import { AIModelConfig } from '~/ai/core/types'
+import type { AIModelConfig } from '~/migrations/versioned-types'
 import {
 	applyObsidianModalMountTarget,
 	type ChatModalMountTarget,

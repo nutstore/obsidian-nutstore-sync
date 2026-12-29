@@ -1,5 +1,3 @@
-import ModuleSettings from './module'
-import { ModuleState } from '~/modules/lifecycle'
 import {
 	App,
 	Platform,
@@ -9,59 +7,59 @@ import {
 	type SettingDefinitionRender,
 } from 'obsidian'
 import { Subscription } from 'rxjs'
-import { AIProviderConfigs, AIProviderDefinitions } from '~/ai/core/types'
-import {
-	DEFAULT_MEMORY_NOTE_PATH,
-	type MemorySettings,
-} from '~/ai/memory/memory-note'
+import { DEFAULT_MEMORY_NOTE_PATH } from '~/ai/memory/memory-note'
 import { onNutstoreLlmGatewayAuth } from '~/events/nutstore-llm-gateway-auth'
 import { onSsoReceive } from '~/events/sso-receive'
 import i18n from '~/i18n'
 import type NutstorePlugin from '~/index'
-import type { NutstoreLlmGatewayAuthSettings } from '~/services/nutstore-llm-gateway.service'
+import { ModuleState } from '~/modules/lifecycle'
 import { ConflictStrategy } from '~/sync/tasks/conflict-resolve.task'
-import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
-import { GlobFilterRule } from '~/utils/glob-match'
 import { toggleClassTokens } from '~/utils/class-tokens'
-import AccountSettings from './sync/account'
-import AISettings from './ai/settings'
-import AIPreferencesSettings from './ai/preferences'
+import { CONFLICT_STAGING_GLOB } from '~/utils/config-dir-rules'
+import { DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE } from '~/utils/download-chunk-size'
+import type {
+	GlobFilterRule,
+	DeviceSettings,
+} from '~/migrations/versioned-types'
+import type { NutstoreSettings, NutstoreLocalSettings } from '~/settings/types'
 import MemorySettingsSection from './ai/memory'
+import AIPreferencesSettings from './ai/preferences'
+import AISettings from './ai/settings'
 import SkillsSettingsSection from './ai/skills'
 import SubagentSettingsSection from './ai/subagents'
+import ModuleSettings from './module'
+import BaseSettings from './settings.base'
+import AccountSettings from './sync/account'
 import AutomationSettings from './sync/automation'
+import SyncBackupReminderSettings from './sync/backup-reminder'
 import FilterSettings from './sync/filter'
 import InterfaceSettings from './sync/interface'
 import SynchronizationSettings from './sync/synchronization'
 import TransferSettings from './sync/transfer'
-import PluginRuntimeInfoSettings from './troubleshooting/plugin-runtime-info'
-import BaseSettings from './settings.base'
-import SyncBackupReminderSettings from './sync/backup-reminder'
 import { SETTINGS_TABS, SettingsTabKey } from './tabs'
+import PluginRuntimeInfoSettings from './troubleshooting/plugin-runtime-info'
 import TroubleshootingSettings from './troubleshooting/settings'
 
-export enum SyncMode {
-	STRICT = 'strict',
-	LOOSE = 'loose',
-}
+export const ChatboxLocation = {
+	Sidebar: 'sidebar',
+	Editor: 'editor',
+} as const
+export type ChatboxLocation = NutstoreSettings['ai']['chatboxLocation']
 
-export enum ChatboxLocation {
-	Sidebar = 'sidebar',
-	Editor = 'editor',
-}
+export const SessionAppOpenMode = {
+	Automatic: 'automatic',
+	Manual: 'manual',
+} as const
+export type SessionAppOpenMode = NutstoreSettings['ai']['sessionAppOpenMode']
 
-export enum SessionAppOpenMode {
-	Automatic = 'automatic',
-	Manual = 'manual',
-}
-
-export enum SyncPolicy {
-	TwoWay = 'two-way',
-	SendOnly = 'send-only',
-	SendOnlyOverrideChanges = 'send-only-override-changes',
-	ReceiveOnly = 'receive-only',
-	ReceiveOnlyRevertLocalChanges = 'receive-only-revert-local-changes',
-}
+export const SyncPolicy = {
+	TwoWay: 'two-way',
+	SendOnly: 'send-only',
+	SendOnlyOverrideChanges: 'send-only-override-changes',
+	ReceiveOnly: 'receive-only',
+	ReceiveOnlyRevertLocalChanges: 'receive-only-revert-local-changes',
+} as const
+export type SyncPolicy = DeviceSettings['syncPolicy']
 
 export type SyncPolicyI18nKey =
 	| 'twoWay'
@@ -77,28 +75,20 @@ export type SyncPolicyNameI18nKey =
 	| 'settings.syncPolicy.receiveOnly'
 	| 'settings.syncPolicy.receiveOnlyRevertLocalChanges'
 
-/** A confirmed manual run uses these values without changing saved defaults. */
-export interface SyncSelection {
-	syncPolicy: SyncPolicy
-	conflictStrategy: ConflictStrategy
-}
-
 export type ConflictStrategyI18nKey =
-	'noConflictMerge' | 'diff3' | 'localPriority' | 'serverPriority'
+	'nsConflict' | 'localPriority' | 'serverPriority'
 
 export function getConflictStrategyI18nKey(
 	strategy: ConflictStrategy,
 ): ConflictStrategyI18nKey {
 	switch (strategy) {
-		case ConflictStrategy.NoConflictMerge:
-			return 'noConflictMerge'
 		case ConflictStrategy.LocalPriority:
 			return 'localPriority'
 		case ConflictStrategy.ServerPriority:
 			return 'serverPriority'
-		case ConflictStrategy.Diff3:
+		case ConflictStrategy.NSConflict:
 		default:
-			return 'diff3'
+			return 'nsConflict'
 	}
 }
 
@@ -136,49 +126,6 @@ export function getSyncPolicyNameI18nKey(
 	}
 }
 
-export interface NutstoreSettings {
-	account: string
-	credential: string
-	nutstoreEnterpriseBaseUrl: string
-	remoteDir: string
-	conflictStrategy: ConflictStrategy
-	oauthResponseText: string
-	loginMode: 'manual' | 'sso'
-	confirmBeforeSync: boolean
-	confirmBeforeDeleteInAutoSync: boolean
-	syncMode: SyncMode
-	filterRules: {
-		rules: GlobFilterRule[]
-	}
-	skipLargeFiles: {
-		maxSize: string
-	}
-	mobileAppDownloadFileChunkSize: string
-	realtimeSync: boolean
-	startupSyncDelaySeconds: number
-	autoSyncIntervalSeconds: number
-	language?: 'zh' | 'en'
-	ai: {
-		providers: AIProviderConfigs
-		defaultModel?: { providerId: string; modelId: string }
-		yolo?: boolean
-		subagents: {
-			explorer: SubagentSettings
-		}
-		memory: MemorySettings
-		/** Skill names excluded from the agent catalog by SkillRepository. */
-		disabledSkills: string[]
-		nutstoreLlmGateway?: NutstoreLlmGatewayAuthSettings
-	}
-	configDirSyncMode?: 'none' | 'bookmarks' | 'all'
-}
-
-export interface SubagentSettings {
-	enabled: boolean
-	/** Optional explicit model; an enabled subagent otherwise inherits its caller. */
-	model?: { providerId: string; modelId: string }
-}
-
 function exclude(expr: string): GlobFilterRule {
 	return {
 		expr,
@@ -189,91 +136,80 @@ function exclude(expr: string): GlobFilterRule {
 	}
 }
 
+const DEFAULT_FILTER_RULES: GlobFilterRule[] = [
+	CONFLICT_STAGING_GLOB,
+	'**/__MACOSX',
+	'**/.DS_Store',
+	'**/.env',
+	'**/.nomedia',
+	'**/.env.*',
+	'**/.git',
+	'**/.github',
+	'**/.gitlab',
+	'**/.idea',
+	'**/.svn',
+	'**/.trash',
+	'**/.vscode',
+	'**/.codex',
+	'**/.opencode',
+	'**/.claude',
+	'**/.cursor',
+	'**/~$*.doc',
+	'**/~$*.docx',
+	'**/~$*.ppt',
+	'**/~$*.pptx',
+	'**/~$*.xls',
+	'**/~$*.xlsx',
+	'**/desktop.ini',
+	'**/node_modules',
+	'**/Thumbs.db',
+].map(exclude)
+
 export const DEFAULT_SETTINGS: NutstoreSettings = {
-	account: '',
-	credential: '',
 	nutstoreEnterpriseBaseUrl: '',
 	remoteDir: '',
-	conflictStrategy: ConflictStrategy.NoConflictMerge,
-	oauthResponseText: '',
+	conflictStrategy: ConflictStrategy.NSConflict,
 	loginMode: 'sso',
-	confirmBeforeSync: true,
+	confirmBeforeSync: false,
 	confirmBeforeDeleteInAutoSync: true,
-	syncMode: SyncMode.LOOSE,
-	filterRules: {
-		rules: [
-			'**/*.nutstore-sync-*.download',
-			'**/__MACOSX',
-			'**/.DS_Store',
-			'**/.env',
-			'**/.nomedia',
-			'**/.env.*',
-			'**/.git',
-			'**/.github',
-			'**/.gitlab',
-			'**/.idea',
-			'**/.svn',
-			'**/.trash',
-			'**/.vscode',
-			'**/.codex',
-			'**/.opencode',
-			'**/.claude',
-			'**/.cursor',
-			'**/~$*.doc',
-			'**/~$*.docx',
-			'**/~$*.ppt',
-			'**/~$*.pptx',
-			'**/~$*.xls',
-			'**/~$*.xlsx',
-			'**/desktop.ini',
-			'**/node_modules',
-			'**/Thumbs.db',
-		].map(exclude),
-	},
-	skipLargeFiles: {
-		maxSize: '30 MB',
-	},
+	filterRules: { rules: DEFAULT_FILTER_RULES },
+	skipLargeFiles: { maxSize: '30 MB' },
 	mobileAppDownloadFileChunkSize: DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE,
 	realtimeSync: false,
 	startupSyncDelaySeconds: 0,
 	autoSyncIntervalSeconds: 300,
 	language: undefined,
+	configDirSyncMode: 'none',
 	ai: {
 		providers: {},
 		defaultModel: undefined,
 		yolo: false,
-		subagents: {
-			explorer: { enabled: false },
-		},
+		subagents: { explorer: { enabled: false } },
 		memory: { enabled: true, path: DEFAULT_MEMORY_NOTE_PATH },
 		disabledSkills: [],
 		nutstoreLlmGateway: {},
+		chatboxLocation: ChatboxLocation.Sidebar,
+		sessionAppOpenMode: SessionAppOpenMode.Automatic,
+		moduleState: ModuleState.Enabled,
 	},
-	configDirSyncMode: 'none',
 }
 
-/** Feature modules whose on/off state is a per-device choice. */
-export type FeatureModule = 'sync' | 'ai'
-
-/**
- * Device-local settings live in `data.local.json`, which config-dir sync never
- * transfers. Anything that must not propagate between devices belongs here.
- */
-export interface NutstoreLocalSettings {
-	syncPolicy: SyncPolicy
-	/** Disabling a module on one device must not disable it on others. */
-	modules: Record<FeatureModule, ModuleState>
-	ai: {
-		/** Opening position is device-local so mobile and desktop can differ. */
-		chatboxLocation: ChatboxLocation
-		/** Controls automatic App restoration when entering a chat session. */
-		sessionAppOpenMode: SessionAppOpenMode
-		presetModels?: AIProviderDefinitions
-		presetModelsUpdatedAt?: string
-	}
-}
-
+/** Sync-tab state is device-local. AI-tab state remains in data.json. */
 export const DEFAULT_LOCAL_SETTINGS: NutstoreLocalSettings = {
+	nutstoreEnterpriseBaseUrl: '',
+	remoteDir: '',
+	conflictStrategy: ConflictStrategy.NSConflict,
+	loginMode: 'sso',
+	confirmBeforeSync: false,
+	confirmBeforeDeleteInAutoSync: true,
+	filterRules: { rules: DEFAULT_FILTER_RULES },
+	skipLargeFiles: { maxSize: '30 MB' },
+	mobileAppDownloadFileChunkSize: DEFAULT_MOBILE_APP_DOWNLOAD_FILE_CHUNK_SIZE,
+	realtimeSync: false,
+	startupSyncDelaySeconds: 0,
+	autoSyncIntervalSeconds: 300,
+	language: undefined,
+	configDirSyncMode: 'none',
 	syncPolicy: SyncPolicy.TwoWay,
 	modules: { sync: ModuleState.Enabled, ai: ModuleState.Enabled },
 	ai: {
@@ -461,7 +397,36 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	getSettingDefinitions(): SettingDefinitionItem[] {
 		this.definitionTargets.clear()
 		this.renderTabBar()
-		const definitions: SettingDefinitionItem[] = []
+		// Host reconciles group siblings; keep tab navigation in its own stable
+		// group so toggling modules never tears down or reorders the tab bar.
+		const definitions: SettingDefinitionItem[] = [
+			{
+				type: 'group',
+				cls: 'ns-settings-nav',
+				items: [
+					{
+						name: '',
+						searchable: false,
+						aliases: [],
+						render: (setting, group) => {
+							if (requireApiVersion('1.13.0')) {
+								const groupEl =
+									group.listEl.closest<HTMLElement>('.ns-settings-nav')
+								if (groupEl) {
+									group.listEl.hide()
+									if (groupEl.firstElementChild !== this.tabBarEl) {
+										groupEl.prepend(this.tabBarEl)
+									}
+									this.renderTabBar()
+								}
+							}
+							setting.settingEl.empty()
+							setting.settingEl.removeClass('setting-item')
+						},
+					},
+				],
+			},
+		]
 		for (const tab of SETTINGS_TABS) {
 			const visibleSections = this.visibleSections(tab.key)
 			for (const section of visibleSections) {
@@ -486,7 +451,6 @@ export class NutstoreSettingTab extends PluginSettingTab {
 							)
 							if (groupEl) {
 								target.groupEl = groupEl
-								this.mountTabBar(group.listEl)
 								this.setSectionVisibility(groupEl, tab.key === this.activeTab)
 							}
 						}
@@ -498,8 +462,6 @@ export class NutstoreSettingTab extends PluginSettingTab {
 						void section.display()
 						return () => {
 							target.element = undefined
-							if (section === this.accountSettings)
-								void this.accountSettings.hide()
 							if (section === this.troubleshootingSettings)
 								this.troubleshootingSettings.hide()
 						}
@@ -518,16 +480,6 @@ export class NutstoreSettingTab extends PluginSettingTab {
 			}
 		}
 		return definitions
-	}
-
-	private mountTabBar(anchorEl: HTMLElement) {
-		if (requireApiVersion('1.13.0')) {
-			if (!this.tabBarEl.isConnected) {
-				// The host reconciles group siblings; keep navigation inside a group.
-				anchorEl.before(this.tabBarEl)
-				this.renderTabBar()
-			}
-		}
 	}
 
 	// Obsidian 1.13 calls this host hook before scrolling to a search result,
@@ -553,13 +505,7 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	}
 
 	private setSectionVisibility(groupEl: HTMLElement, visible: boolean) {
-		const containsNavigation = groupEl.contains(this.tabBarEl)
-		toggleClassTokens(groupEl, ':uno: hidden', !visible && !containsNavigation)
-		if (!containsNavigation) return
-		for (const child of Array.from(groupEl.children)) {
-			if (child !== this.tabBarEl)
-				toggleClassTokens(child, ':uno: hidden', !visible)
-		}
+		toggleClassTokens(groupEl, ':uno: hidden', !visible)
 	}
 
 	display() {
@@ -666,13 +612,11 @@ export class NutstoreSettingTab extends PluginSettingTab {
 		}
 	}
 
-	async onClose() {
-		await this.accountSettings.hide()
+	onClose() {
 		this.troubleshootingSettings.hide()
 	}
 
 	unload() {
-		void this.accountSettings.hide()
 		for (const subscription of this.subscriptions) {
 			subscription.unsubscribe()
 		}

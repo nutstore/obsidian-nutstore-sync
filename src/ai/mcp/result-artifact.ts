@@ -2,12 +2,8 @@ import type { ContentBlock } from '@modelcontextprotocol/sdk/types.js'
 import { toUint8Array } from 'js-base64'
 import type { App } from 'obsidian'
 import { BASH_TMP_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
-import {
-	existsBashTmpPath,
-	writeBashTmpBinary,
-	writeBashTmpText,
-} from '~/ai/tools/bash/tmp-fs'
-import { createUniqueWordId } from '~/utils/create-id'
+import { writeBashTmpBinary, writeBashTmpText } from '~/ai/tools/bash/tmp-fs'
+import createId from '~/utils/create-id'
 
 interface McpToolResult {
 	content: ContentBlock[]
@@ -66,12 +62,7 @@ export async function formatMcpToolResult(
 }
 
 async function saveMcpToolResult(app: App, options: SaveMcpToolResultOptions) {
-	const resultId = await createUniqueWordId('mcp', (id) =>
-		existsBashTmpPath(
-			app,
-			`${BASH_TMP_MOUNT_POINT}/${options.sessionId}/mcp/${id}`,
-		),
-	)
+	const resultId = createId('mcp')
 	const resultDir = `${BASH_TMP_MOUNT_POINT}/${options.sessionId}/mcp/${resultId}`
 	const resultPath = `${resultDir}/result.md`
 	const lines = [

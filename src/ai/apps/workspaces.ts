@@ -1,10 +1,13 @@
-import { VaultFileSystemManager } from '~/ai/tools/vault-filesystem'
-import { createAppFSDispatcher } from './capabilities/fs'
 import type { App } from 'obsidian'
-import type { ChatSession } from '~/ai/chat/domain'
-import type { ModuleScope } from '~/modules/lifecycle'
+import type { ChatSession } from '~/ai/chat/types'
+import {
+	createPermissionGuard,
+	type PermissionGuard,
+	type PermissionOperationSignature,
+} from '~/ai/tools/permission-guard'
+import { VaultFileSystemManager } from '~/ai/tools/vault-filesystem'
 import { guardAppIO } from '~/modules/guard-io'
-import type { PermissionGuard } from '~/ai/tools/permission-guard'
+import type { ModuleScope } from '~/modules/lifecycle'
 import { isAbortError, throwIfAborted } from '~/utils/abort'
 import { raceWithAbort } from '~/utils/abortable'
 import {
@@ -13,25 +16,27 @@ import {
 	readLocalText,
 } from '~/utils/local-vault-io'
 import logger from '~/utils/logger'
+import type { AppAIHost } from './ai/contract'
+import { createAppFSDispatcher } from './capabilities/fs'
+import { changeKV, type AppKV, type KVChange } from './capabilities/kv'
+import { computeErrorFingerprint } from './diagnostics'
+import { appError } from './error'
+import { validateAppIcon } from './icon'
+import {
+	AppLifecycleQueue,
+	type AppLifecycle,
+	type AppRemovalOptions,
+} from './lifecycle'
+import { AppLogStore } from './logs'
 import {
 	APP_ENTRY_FILE,
 	APP_LOG_FILE,
 	APP_ROOT_DIR,
 	appDirectoryPath,
 } from './paths'
-import { changeKV, type AppKV, type KVChange } from './capabilities/kv'
-import { appError } from './error'
-import { validateAppIcon } from './icon'
-import { AppLogStore } from './logs'
 import { AppRuntime, type RuntimeHost } from './runtime'
-import { assembleAppContent, type AppContent } from './source'
+import { AppSourceError, assembleAppContent, type AppContent } from './source'
 import { AppStore, type SavedApp } from './store'
-import type { AppAIHost } from './ai/contract'
-import {
-	AppLifecycleQueue,
-	type AppLifecycle,
-	type AppRemovalOptions,
-} from './lifecycle'
 
 export interface LoadedApp extends SavedApp {
 	content: AppContent
@@ -76,13 +81,44 @@ export class AppWorkspaces implements AppLifecycle {
 	/** Read the real App files and inline every relative source reference. */
 	async load(appId: string): Promise<LoadedApp> {
 		this.scope.check()
-		const saved = await this.store.read(appId)
-		this.scope.check()
-		// The icon is host-rendered SVG; reject an invalid manifest at mount time.
-		this.validateIcon(saved.manifest.iconSvg)
-		const content = await this.assemble(appId)
-		this.scope.check()
-		return { ...saved, content }
+		try {
+			const saved = await this.store.read(appId)
+			this.scope.check()
+			// The icon is host-rendered SVG; reject an invalid manifest at mount time.
+			this.validateIcon(saved.manifest.iconSvg)
+			const content = await this.assemble(appId)
+			this.scope.check()
+			return { ...saved, content }
+		} catch (error) {
+			if (!isAbortError(error) && !this.scope.signal.aborted) {
+				const message = appError(error)
+				if (!message.includes('App no longer exists:')) {
+					const filename =
+						error instanceof AppSourceError ? error.path : undefined
+					const event = {
+						level: 'error' as const,
+						source: 'assembly' as const,
+						phase: 'assembly' as const,
+						name: error instanceof Error ? error.name : 'Error',
+						message,
+						...(filename ? { filename } : {}),
+						...(error instanceof Error && error.stack
+							? { stack: error.stack }
+							: {}),
+					}
+					try {
+						this.logs.append(appId, {
+							...event,
+							fingerprint: computeErrorFingerprint(event),
+						})
+						void this.logs.flush(appId).catch(() => {})
+					} catch {
+						// Invalid appId or best-effort logging must never mask load errors.
+					}
+				}
+			}
+			throw error
+		}
 	}
 
 	private async assemble(appId: string): Promise<AppContent> {
@@ -125,11 +161,15 @@ export class AppWorkspaces implements AppLifecycle {
 		let runtime: AppRuntime | undefined
 		try {
 			runtime = new AppRuntime(container, loaded.content, {
+				phase: 'validation',
 				fs: createAppFSDispatcher(
 					() =>
 						new VaultFileSystemManager(
 							guardAppIO(this.app, check, this.scope.track),
-						).create({ appLifecycle: this, readonlyApps: true }),
+						).create({
+							readonlyApps: true,
+							includePathIndex: false,
+						}),
 					check,
 					true,
 				),
@@ -165,6 +205,7 @@ export class AppWorkspaces implements AppLifecycle {
 	createRuntimeHost(
 		appId: string,
 		checkRuntime: () => void = () => {},
+		title?: string,
 	): RuntimeHost {
 		const scope = this.scope
 		const apps = this.store
@@ -172,13 +213,25 @@ export class AppWorkspaces implements AppLifecycle {
 			scope.check()
 			checkRuntime()
 		}
+		const autoApproveStore = {
+			has: async (signature: PermissionOperationSignature) => {
+				check()
+				const permissions = await apps.readPermissions(appId)
+				check()
+				return permissions.autoApprovedOperations.includes(signature)
+			},
+			add: async (signature: PermissionOperationSignature) => {
+				check()
+				await apps.grantPermission(appId, signature)
+				check()
+			},
+		}
 		const permissionGuard: PermissionGuard = async (request) => {
 			check()
-			const { createPermissionGuard } =
-				await import('~/ai/tools/permission-guard')
 			check()
-			await createPermissionGuard(this.app, undefined, {
-				sessionTitle: appId,
+			await createPermissionGuard(this.app, autoApproveStore, {
+				sessionTitle: title ?? appId,
+				scope: 'app',
 				signal: scope.signal,
 			})(request)
 			check()
@@ -191,11 +244,13 @@ export class AppWorkspaces implements AppLifecycle {
 					appLifecycle: this,
 					readonlyApps: true,
 					permissionGuard,
+					includePathIndex: false,
 				}),
 			check,
 			false,
 		)
 		return {
+			phase: 'live',
 			fs,
 			ai: this.ai
 				? async (request, execution) => {

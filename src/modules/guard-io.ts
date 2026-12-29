@@ -1,5 +1,16 @@
 import type { App, Vault } from 'obsidian'
 
+const identities = new WeakMap<object, object>()
+
+export function getIOIdentity(target: object): object {
+	let identity = identities.get(target)
+	if (!identity) {
+		identity = {}
+		identities.set(target, identity)
+	}
+	return identity
+}
+
 /**
  * Revocable access to an I/O boundary. Check both invocation and completion so
  * a late read cannot authorize a subsequent write. Already submitted writes
@@ -10,7 +21,7 @@ export function guardIO<T extends object>(
 	check: () => void,
 	track?: (promise: Promise<unknown>) => void,
 ): T {
-	return new Proxy(target, {
+	const proxy = new Proxy(target, {
 		get(object, key) {
 			const value: unknown = Reflect.get(object, key, object)
 			if (typeof value !== 'function') return value
@@ -29,6 +40,8 @@ export function guardIO<T extends object>(
 			}
 		},
 	})
+	identities.set(proxy, getIOIdentity(target))
+	return proxy
 }
 
 export function guardVault(
@@ -51,10 +64,15 @@ export function guardAppIO(
 ): App {
 	const vault = guardVault(app.vault, check, track)
 	const fileManager = guardIO(app.fileManager, check, track)
+	const secretStorage =
+		app.secretStorage === undefined
+			? undefined
+			: guardIO(app.secretStorage, check, track)
 	return new Proxy(app, {
 		get(target, key) {
 			if (key === 'vault') return vault
 			if (key === 'fileManager') return fileManager
+			if (key === 'secretStorage' && secretStorage) return secretStorage
 			return Reflect.get(target, key) as unknown
 		},
 	})
