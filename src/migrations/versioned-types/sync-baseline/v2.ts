@@ -55,6 +55,4 @@ export interface TraverseWebDAVCache {
 	/** Remote entries whose PROPFIND returned non-200 status; protected by SyncScope across runs. */
 	unreadablePaths?: RemoteUnreadableEntry[]
 	nodes: Record<string, StatModel[]>
-	/** Timestamp (ms) of the last completed root-to-leaf full scan + delta catch-up. */
-	lastFullScanAt?: number
 }

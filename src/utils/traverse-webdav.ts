@@ -25,8 +25,6 @@ import { isTraversalCacheCompatible } from './traversal-cache-compat'
 import type { NutstoreEndpointSettings } from './nutstore-endpoints'
 import { MaybePromise } from './types'
 
-export const FULL_RESCAN_INTERVAL_MS = 24 * 60 * 60 * 1000
-
 // Global mutex map: one lock per kvKey
 const traversalLocks = new Map<string, AsyncMutex>()
 
@@ -75,7 +73,6 @@ export class ResumableWebDAVTraversal {
 	>
 	private saveInterval: number
 	private saveIntervalMs: number
-	private fullRescanIntervalMs: number
 	private now: () => number
 	private settings: NutstoreEndpointSettings
 	private onProgress?: (progress: WebDAVTraversalProgress) => void
@@ -90,8 +87,6 @@ export class ResumableWebDAVTraversal {
 	// subsequent incremental runs keep protecting their subtrees via SyncScope.
 	private unreadablePaths = new Map<string, RemoteUnreadableEntry>()
 	private nodes: Record<string, StatModel[]> = {}
-	private lastFullScanAt?: number
-	private fullScanFromRoot = false
 	private processedCount: number = 0
 	private discoveredCount: number = 0
 	private processedChanges: number = 0
@@ -126,7 +121,6 @@ export class ResumableWebDAVTraversal {
 		cache: Pick<LocalJsonStore<TraverseWebDAVCache>, 'read' | 'write' | 'clear'>
 		saveInterval?: number
 		saveIntervalMs?: number
-		fullRescanIntervalMs?: number
 		now?: () => number
 		onProgress?: (progress: WebDAVTraversalProgress) => void
 		signal?: AbortSignal
@@ -140,10 +134,6 @@ export class ResumableWebDAVTraversal {
 		this.cache = options.cache
 		this.saveInterval = Math.max(options.saveInterval ?? 50, 1)
 		this.saveIntervalMs = Math.max(options.saveIntervalMs ?? 5_000, 1)
-		this.fullRescanIntervalMs = Math.max(
-			options.fullRescanIntervalMs ?? FULL_RESCAN_INTERVAL_MS,
-			1,
-		)
 		this.now = options.now ?? (() => Date.now())
 		this.onProgress = options.onProgress
 		this.signal = options.signal
@@ -228,57 +218,44 @@ export class ResumableWebDAVTraversal {
 			}
 		}
 
+		const hasPendingWork =
+			this.queue.length > 0 || this.pendingVerification.size > 0
 		const hasCompleteCache =
-			this.queue.length === 0 &&
-			this.pendingVerification.size === 0 &&
+			!hasPendingWork &&
 			Boolean(this.rootCursor) &&
 			Object.keys(this.nodes).length > 0
 
-		// ACL/sharing changes never emit delta events, so periodic full scans re-verify the tree.
-		const needsPeriodicRescan =
-			hasCompleteCache &&
-			(this.lastFullScanAt === undefined ||
-				this.now() - this.lastFullScanAt >= this.fullRescanIntervalMs)
-
 		try {
-			if (hasCompleteCache && !needsPeriodicRescan) {
+			if (hasCompleteCache) {
 				await this.incrementalScan()
 			} else {
-				if (
-					needsPeriodicRescan ||
-					(this.queue.length === 0 && this.pendingVerification.size === 0)
-				) {
-					// Fetch the fresh cursor before clearing local state so an error or
-					// cancellation never persists an empty mirror over a valid cache.
-					const { response } = await this.executeWithRetry(() =>
-						getLatestDeltaCursor({
-							token: this.token,
-							throwIfCancelled: this.throwIfCancelled,
-							settings: this.settings,
-							folderName: getRootFolderName(this.remoteBaseDir),
-						}),
-					)
-					this.nodes = {}
-					this.pendingVerification.clear()
-					this.unreadablePaths.clear()
-					this.processedCount = 0
-					this.discoveredCount = 0
-					this.rootCursor = response.cursor
-					this.queue = [this.remoteBaseDir]
-					this.lastFullScanAt = undefined
-					this.fullScanFromRoot = true
-					this.markDirty()
-				} else if (this.lastFullScanAt === undefined) {
-					// Resuming an incomplete initial, reset, or periodic full scan.
-					this.fullScanFromRoot = true
-				}
-
+				if (!hasPendingWork) await this.startFullScan()
 				await this.bfsTraverse()
 			}
 		} finally {
 			await this.saveState({ allowWhenCancelled: true })
 		}
 		this.emitProgress('complete')
+	}
+
+	private async startFullScan(): Promise<void> {
+		// Keep the existing snapshot intact if fetching the new cursor fails.
+		const { response } = await this.executeWithRetry(() =>
+			getLatestDeltaCursor({
+				token: this.token,
+				throwIfCancelled: this.throwIfCancelled,
+				settings: this.settings,
+				folderName: getRootFolderName(this.remoteBaseDir),
+			}),
+		)
+		this.nodes = {}
+		this.pendingVerification.clear()
+		this.unreadablePaths.clear()
+		this.processedCount = 0
+		this.discoveredCount = 0
+		this.rootCursor = response.cursor
+		this.queue = [this.remoteBaseDir]
+		this.markDirty()
 	}
 
 	async traverse(): Promise<StatModel[]> {
@@ -477,11 +454,6 @@ export class ResumableWebDAVTraversal {
 				this.queue.length === 0 &&
 				this.pendingVerification.size === 0
 			) {
-				if (this.fullScanFromRoot) {
-					this.lastFullScanAt = this.now()
-					this.fullScanFromRoot = false
-					this.markDirty()
-				}
 				return this.getAllFromCache()
 			}
 		}
@@ -753,25 +725,7 @@ export class ResumableWebDAVTraversal {
 				logger.warn(
 					'Delta reset during traversal, clearing cache and will trigger full re-scan',
 				)
-				// Fetch the fresh cursor before clearing local state so an interruption
-				// never persists an empty mirror paired with an expired cursor.
-				const { response: cursorResponse } = await this.executeWithRetry(() =>
-					getLatestDeltaCursor({
-						token: this.token,
-						throwIfCancelled: this.throwIfCancelled,
-						settings: this.settings,
-						folderName: getRootFolderName(this.remoteBaseDir),
-					}),
-				)
-				this.nodes = {}
-				this.pendingVerification.clear()
-				this.unreadablePaths.clear()
-				this.queue = [this.remoteBaseDir]
-				this.lastFullScanAt = undefined
-				this.fullScanFromRoot = true
-				this.processedCount = 0
-				this.rootCursor = cursorResponse.cursor
-				this.markDirty()
+				await this.startFullScan()
 				return this.rootCursor
 			}
 
@@ -1136,8 +1090,6 @@ export class ResumableWebDAVTraversal {
 				this.pendingVerification.clear()
 				this.unreadablePaths.clear()
 				this.nodes = {}
-				this.lastFullScanAt = undefined
-				this.fullScanFromRoot = false
 				this.dirty = false
 				this.lastSavedAt = this.now()
 				return
@@ -1152,8 +1104,6 @@ export class ResumableWebDAVTraversal {
 				]),
 			)
 			this.nodes = cache.nodes || {}
-			this.lastFullScanAt = cache.lastFullScanAt
-			this.fullScanFromRoot = false
 			this.processedCount = Object.keys(this.nodes).length
 			this.discoveredCount = this.countDiscoveredItems()
 			this.dirty = false
@@ -1180,7 +1130,6 @@ export class ResumableWebDAVTraversal {
 					? { unreadablePaths: [...this.unreadablePaths.values()] }
 					: {}),
 				nodes: this.nodes,
-				lastFullScanAt: this.lastFullScanAt,
 			})
 			this.dirty = false
 			this.lastSavedAt = this.now()

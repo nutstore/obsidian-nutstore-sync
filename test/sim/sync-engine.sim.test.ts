@@ -2084,6 +2084,41 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		}
 	})
 
+	it('reuses the delta cursor with an old scan timestamp and after the timestamp is dropped', async () => {
+		const world = createSyncWorld()
+		const path = 'notes/nested/file.md'
+		const remotePath = REMOTE_BASE_DIR + path
+		world.remote.seedFile(remotePath, 'original')
+		expect((await runSync(world)).completed).toBe(true)
+
+		const { value } = await world.storage.traversal.read()
+		const legacyCache = {
+			...value!,
+			lastFullScanAt: Date.now() - 30 * 24 * 60 * 60 * 1000,
+		}
+		await world.storage.traversal.write(legacyCache)
+
+		for (const content of ['updated', 'updated again']) {
+			world.clock.advance(2_000)
+			world.remote.seedFile(remotePath, content)
+			world.remote.clearOps()
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			expect(world.vault.readTextDirect(path)).toBe(content)
+			const ops = world.remote.ops
+			expect(ops.some(({ op }) => op === 'delta')).toBe(true)
+			expect(ops.some(({ op }) => op === 'latestDeltaCursor')).toBe(false)
+			expect(
+				ops.filter(({ op, path }) => op === 'propfind' && path !== remotePath),
+			).toEqual([])
+			expect((await world.storage.traversal.read()).value).not.toHaveProperty(
+				'lastFullScanAt',
+			)
+		}
+	})
+
 	it('resumes the saved remote scan after a manual cancellation before the first periodic checkpoint', async () => {
 		const world = createSyncWorld()
 		const folder = '归档 📘'
