@@ -1,10 +1,42 @@
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { build } from 'esbuild'
 import type { Plugin } from 'vite'
 import { defineConfig } from 'vitest/config'
 import solid from 'unplugin-solid/vite'
+import { justBashBrowserPlugin } from './scripts/esbuild/plugins/just-bash-browser.mjs'
 
 const LAZY_JSON_SUFFIX = '?lazy'
 const LAZY_JSON_PREFIX = '\0lazy-json:'
+
+/** Run the same browser shell in tests without aliasing Node built-ins in Vitest. */
+function justBashForTests(): Plugin {
+	const id = '\0just-bash/browser'
+	return {
+		name: 'just-bash-browser',
+		enforce: 'pre',
+		resolveId(source) {
+			if (source === 'just-bash/browser') return id
+		},
+		async load(source) {
+			if (source !== id) return
+			const { outputFiles, metafile } = await build({
+				entryPoints: ['just-bash/browser'],
+				plugins: [justBashBrowserPlugin()],
+				platform: 'browser',
+				format: 'esm',
+				target: 'es2018',
+				bundle: true,
+				metafile: true,
+				write: false,
+			})
+			for (const file of Object.keys(metafile.inputs)) {
+				if (!file.startsWith('node_modules/')) this.addWatchFile(resolve(file))
+			}
+			return outputFiles[0].text
+		},
+	}
+}
 
 /** Mirrors the production esbuild lazy-JSON loader so tests never parse eagerly. */
 function lazyJsonPlugin(): Plugin {
@@ -51,7 +83,7 @@ const BUILD_TEST_PATTERNS = [
 const SIM_TEST_PATTERNS = ['test/sim/**/*.sim.test.ts']
 
 export default defineConfig({
-	plugins: [lazyJsonPlugin(), solid({ hot: false })],
+	plugins: [justBashForTests(), lazyJsonPlugin(), solid({ hot: false })],
 	resolve: {
 		alias: {
 			'~': new URL('./src', import.meta.url).pathname,
