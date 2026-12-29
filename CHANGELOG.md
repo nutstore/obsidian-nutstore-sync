@@ -2,7 +2,7 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.7.0] - 2026-12-29
 
 - 保护同步下载计划
 后的本地编辑，防止数据覆盖 | Protect local edits made after sync downloads are planned.
