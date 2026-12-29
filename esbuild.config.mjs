@@ -60,7 +60,6 @@ const buildOptions = {
 	plugins: createBuildPlugins({ prod, analyze }),
 	alias: {
 		localforage: './node_modules/localforage/dist/localforage.nopromises.js',
-		'node:zlib': './src/shims/node-zlib.ts',
 	},
 }
 

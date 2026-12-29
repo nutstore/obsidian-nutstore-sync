@@ -62,9 +62,8 @@ if (
 }
 
 /**
- * Bundled dependencies (file-type ZIP sniffing via just-bash, jose) construct
- * `DecompressionStream('deflate-raw')`, which needs Chrome 103 / iOS 16.4,
- * newer than our runtime targets. Fill only the missing formats with fflate
+ * Some dependencies use DecompressionStream('deflate-raw'), which needs
+ * Chrome 103 / iOS 16.4. Fill only the missing formats with fflate
  * and keep native streams for formats the WebView already supports. Without
  * TransformStream there is no stream substrate to fill, so nothing changes.
  */

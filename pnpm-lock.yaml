@@ -102,11 +102,14 @@ importers:
         specifier: ^3.9.3
         version: 3.9.3
       just-bash:
-        specifier: ^3.6.5
+        specifier: 3.6.5
         version: 3.6.5(supports-color@8.1.1)
       localforage:
         specifier: ^1.10.0
         version: 1.10.0
+      magic-bytes.js:
+        specifier: 1.14.3
+        version: 1.14.3
       ohash:
         specifier: ^1.1.6
         version: 1.1.6
@@ -207,6 +210,9 @@ importers:
       jsdom:
         specifier: ^30.0.1
         version: 30.0.1(@noble/hashes@2.5.0)
+      just-bash-src:
+        specifier: github:vercel-labs/just-bash#d24d395cb311cf79f074dbe87a8bacffc9b804f9&path:packages/just-bash/src
+        version: https://codeload.github.com/vercel-labs/just-bash/tar.gz/d24d395cb311cf79f074dbe87a8bacffc9b804f9#path:packages/just-bash/src
       lefthook:
         specifier: ^2.1.12
         version: 2.1.12
@@ -3325,6 +3331,10 @@ packages:
     resolution: {integrity: sha512-ZZow9HBI5O6EPgSJLUb8n2NKgmVWTwCvHGwFuJlMjvLFqlGG6pjirPhtdsseaLZjSibD8eegzmYpUZwoIlj2cQ==}
     engines: {node: '>=4.0'}
 
+  just-bash-src@https://codeload.github.com/vercel-labs/just-bash/tar.gz/d24d395cb311cf79f074dbe87a8bacffc9b804f9#path:packages/just-bash/src:
+    resolution: {gitHosted: true, integrity: sha512-8ZcDNfI9Pc42JYCCa4gEiyw8ON9t2WdYfwTy/cCnaF3l6zaHxVWbFm/tsO1RwQan8XDKHSb5Hc20ILqRnW0YcA==, path: packages/just-bash/src, tarball: https://codeload.github.com/vercel-labs/just-bash/tar.gz/d24d395cb311cf79f074dbe87a8bacffc9b804f9}
+    version: 0.0.0
+
   just-bash@3.6.5:
     resolution: {integrity: sha512-oR/6FaWAIj5ZjMK38NTwtxfJXeoYr/ItatVa6Wg8HZlZg9lYcGK/a9B8YzEmswIH82omEPvh7vz4vPvzUGNHPg==}
     engines: {node: '>=20.19'}
@@ -3454,6 +3464,9 @@ packages:
 
   lru-cache@5.1.1:
     resolution: {integrity: sha512-KpNARQA3Iwv+jTA0utUVVbrh+Jlrr1Fv0e56GGzAFOXN7dk/FviaDW8LHmK52DlcH4WP2n6gI8vN1aesBFgo9w==}
+
+  magic-bytes.js@1.14.3:
+    resolution: {integrity: sha512-Tf3xgucV1IJ1kWCGJy7VhSs1EG6BNaGUYt0YAFI1gIX6JN0lmT0Jld9vXvngS7j1Wb5IRBjA3hIkN13qQa7pcg==}
 
   magic-string@0.30.21:
     resolution: {integrity: sha512-vd2F4YUyEXKGcLHoq+TEyCjxueSeHnFxyyjNp80yg0XV4vUhnDer/lvvlqM/arB5bXQN5K2/3oinyCRyx8T2CQ==}
@@ -8335,6 +8348,8 @@ snapshots:
       object.assign: 4.1.7
       object.values: 1.2.1
 
+  just-bash-src@https://codeload.github.com/vercel-labs/just-bash/tar.gz/d24d395cb311cf79f074dbe87a8bacffc9b804f9#path:packages/just-bash/src: {}
+
   just-bash@3.6.5(supports-color@8.1.1):
     dependencies:
       diff: 8.0.4
@@ -8464,6 +8479,8 @@ snapshots:
   lru-cache@5.1.1:
     dependencies:
       yallist: 3.1.1
+
+  magic-bytes.js@1.14.3: {}
 
   magic-string@0.30.21:
     dependencies:
