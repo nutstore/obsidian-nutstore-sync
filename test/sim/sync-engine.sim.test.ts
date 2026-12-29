@@ -2253,18 +2253,46 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			'healthy v3 远端更新 📘',
 		)
 		expect(await world.syncRecord.getRecord(protectedRel)).toBeDefined()
+		expect(injected403Count).toBe(2)
 
-		// Restore permissions on remote: next delta clears protection and converges cleanly
+		// A delta for the protected path already probes it. Don't retry the 403 in this run.
 		world.clock.advance(2_000)
-		world.remote.seedFile(protectedAbs, 'protected content 恢复可读 ✅')
+		world.remote.seedFile(protectedAbs, 'remote edit while locked 🔒')
+		world.remote.clearOps()
+		world.remote.addFault({ op: 'propfind', onCall: 1, error: { status: 403 } })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.remote.ops.filter(({ op }) => op === 'propfind')).toHaveLength(
+			1,
+		)
+		expect(world.vault.readTextDirect(protectedRel)).toBe(
+			'protected content 受限内容 🔒',
+		)
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toMatchObject([{ path: protectedAbs, operation: 'stat' }])
+
+		// Restoring permissions alone does not generate a delta event.
+		world.remote.clearOps()
 		expect((await runSync(world)).completed).toBe(true)
 		expect(world.vault.readTextDirect(protectedRel)).toBe(
-			'protected content 恢复可读 ✅',
+			'remote edit while locked 🔒',
+		)
+		expect(
+			world.remote.ops
+				.filter(({ op }) => op === 'propfind')
+				.map(({ path }) => path),
+		).toEqual([protectedAbs])
+		expect(world.remote.ops.some(({ op }) => op === 'latestDeltaCursor')).toBe(
+			false,
 		)
 		expect(
 			(await world.storage.traversal.read()).value?.unreadablePaths,
 		).toBeUndefined()
 		await assertRecordsHonest(world)
+
+		world.remote.clearOps()
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.remote.ops.some(({ op }) => op === 'propfind')).toBe(false)
 	})
 
 	it('aborts instead of authorizing remote deletion when /delta returns an HTTP 200 HTML error page', async () => {
@@ -2393,6 +2421,26 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				status: 'HTTP/1.1 403 Forbidden',
 			},
 		])
+
+		// A successful stat alone cannot establish that a directory can be listed.
+		world.remote.addFault({ op: 'propfind', onCall: 2, error: { status: 403 } })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(lockedFileRel)).toBe(
+			'protected subtree content 🔒',
+		)
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toMatchObject([
+			{ path: `${REMOTE_BASE_DIR}${lockedDirRel}`, operation: 'list' },
+		])
+
+		expect((await runSync(world)).completed).toBe(true)
+		const { value: restored } = await world.storage.traversal.read()
+		expect(restored?.unreadablePaths).toBeUndefined()
+		expect(restored?.nodes[`${REMOTE_BASE_DIR}${lockedDirRel}/`]).toMatchObject(
+			[{ path: `${REMOTE_BASE_DIR}${lockedFileRel}` }],
+		)
+		await assertRecordsHonest(world)
 	})
 
 	it('keeps a list-unreadable remote directory protected when an unrelated delta triggers parent reconciliation', async () => {
@@ -2443,6 +2491,8 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			return await world.remote.handleRequestUrl(req)
 		}
 
+		const nestedRel = `${lockedDirRel}/sub/remote.md`
+		world.remote.seedFile(`${REMOTE_BASE_DIR}${nestedRel}`, 'nested note')
 		world.remote.forceDeltaResetOnNextCall = true
 		expect(
 			(await runSync(world, { requestUrlHandler: handler })).completed,
@@ -2471,6 +2521,33 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				status: 'HTTP/1.1 403 Forbidden',
 			},
 		])
+		expect(world.vault.readTextDirect(nestedRel)).toBeUndefined()
+
+		// A single 404 during a permission check is not evidence of deletion.
+		world.remote.addFault({ op: 'propfind', onCall: 1, error: { status: 404 } })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(lockedFileRel)).toBe(protectedContent)
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toMatchObject([
+			{ path: `${REMOTE_BASE_DIR}${lockedDirRel}`, operation: 'list' },
+		])
+
+		world.remote.clearOps()
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(nestedRel)).toBe('nested note')
+		expect(
+			world.remote.ops
+				.filter(({ op }) => op === 'propfind')
+				.map(({ path }) => path),
+		).toEqual([
+			`${REMOTE_BASE_DIR}${lockedDirRel}`,
+			`${REMOTE_BASE_DIR}${lockedDirRel}/sub`,
+		])
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toBeUndefined()
+		await assertRecordsHonest(world)
 	})
 
 	it('isolates file/folder type conflicts without clobbering either side while syncing unrelated files', async () => {

@@ -86,6 +86,7 @@ export class ResumableWebDAVTraversal {
 	// PROPFIND entries lacking a 200 propstat (e.g., per-item 403). Persisted so
 	// subsequent incremental runs keep protecting their subtrees via SyncScope.
 	private unreadablePaths = new Map<string, RemoteUnreadableEntry>()
+	private readonly checkedUnreadablePaths = new Set<string>()
 	private nodes: Record<string, StatModel[]> = {}
 	private processedCount: number = 0
 	private discoveredCount: number = 0
@@ -185,8 +186,9 @@ export class ResumableWebDAVTraversal {
 		)
 	}
 
-	private async syncLocked(): Promise<void> {
+	private async syncLocked(recheckUnreadable: boolean): Promise<void> {
 		this.checkCancelled()
+		this.checkedUnreadablePaths.clear()
 		this.lastSavedAt = this.now()
 		await this.loadState()
 		// Keep the excluded directory entry in its parent to protect it from
@@ -232,6 +234,10 @@ export class ResumableWebDAVTraversal {
 				if (!hasPendingWork) await this.startFullScan()
 				await this.bfsTraverse()
 			}
+			if (recheckUnreadable && this.unreadablePaths.size) {
+				await this.recheckUnreadablePaths()
+				if (this.queue.length > 0) await this.bfsTraverse()
+			}
 		} finally {
 			await this.saveState({ allowWhenCancelled: true })
 		}
@@ -258,9 +264,9 @@ export class ResumableWebDAVTraversal {
 		this.markDirty()
 	}
 
-	async traverse(): Promise<StatModel[]> {
+	async traverse({ recheckUnreadable = true } = {}): Promise<StatModel[]> {
 		return await this.lock.runExclusive(async () => {
-			await this.syncLocked()
+			await this.syncLocked(recheckUnreadable)
 			return this.getAllFromCache()
 		})
 	}
@@ -276,6 +282,7 @@ export class ResumableWebDAVTraversal {
 	): void {
 		const key = this.normalizeForComparison(path)
 		if (!this.isWithinRemoteScope(key)) return
+		this.checkedUnreadablePaths.add(key)
 		const prev = this.unreadablePaths.get(key)
 		// A directory whose own listing failed stays protected as a list failure
 		// even if a later parent listing reports the same child unreadable.
@@ -335,7 +342,7 @@ export class ResumableWebDAVTraversal {
 	/**
 	 * BFS traversal (initial scan or resume)
 	 */
-	private async bfsTraverse(): Promise<StatModel[]> {
+	private async bfsTraverse(): Promise<void> {
 		// Remember paths suspended within this traversal invocation so an
 		// interrupted resumed run can still verify its pending directories once.
 		const suspendedDirectories = new Set<string>()
@@ -426,6 +433,18 @@ export class ResumableWebDAVTraversal {
 				} catch (err) {
 					if (
 						err instanceof RequestUrlError &&
+						(err.res.status === 403 || err.res.status === 404) &&
+						this.unreadablePaths.get(currentCmp)?.operation === 'list' &&
+						normalizedPath !== this.normalizeDirPath(this.remoteBaseDir)
+					) {
+						// A failed permission probe cannot confirm deletion.
+						this.recordUnreadable(currentCmp, 'list', `HTTP ${err.res.status}`)
+						this.queue.shift()
+						this.markDirty()
+						continue
+					}
+					if (
+						err instanceof RequestUrlError &&
 						err.res.status === 404 &&
 						normalizedPath !== this.normalizeDirPath(this.remoteBaseDir)
 					) {
@@ -454,7 +473,7 @@ export class ResumableWebDAVTraversal {
 				this.queue.length === 0 &&
 				this.pendingVerification.size === 0
 			) {
-				return this.getAllFromCache()
+				return
 			}
 		}
 	}
@@ -751,12 +770,70 @@ export class ResumableWebDAVTraversal {
 	/**
 	 * Incremental scan using fetchAllDelta
 	 */
-	private async incrementalScan(): Promise<StatModel[]> {
+	private async incrementalScan(): Promise<void> {
 		this.rootCursor = await this.applyDeltaDuringTraversal(this.rootCursor)
 		if (this.queue.length > 0 || this.pendingVerification.size > 0) {
-			return this.bfsTraverse()
+			await this.bfsTraverse()
 		}
-		return this.getAllFromCache()
+	}
+
+	// Permission changes can be invisible to delta. Only probe paths that
+	// weren't already checked by a listing or delta in this sync run.
+	private async recheckUnreadablePaths(): Promise<void> {
+		for (const [path, entry] of this.unreadablePaths) {
+			const parent = dirname(path)
+			const parentKey = this.normalizeDirPath(parent)
+			if (
+				this.checkedUnreadablePaths.has(path) ||
+				!this.isWithinRemoteScope(path) ||
+				!this.nodes[parentKey] ||
+				this.unreadablePaths.has(parent)
+			)
+				continue
+
+			this.checkCancelled()
+			if (entry.operation === 'list') {
+				this.enqueueDirectory(path)
+				continue
+			}
+
+			const result = await this.statPath(path)
+			if (result.status === 'not-found') continue
+			if (result.status === 'unreadable') {
+				this.recordUnreadable(path, 'stat', result.statusText)
+				continue
+			}
+			this.upsertChildInParent(parentKey, result.stat)
+			if (result.stat.isDir) {
+				// Keep the subtree protected until its listing also succeeds.
+				this.recordUnreadable(path, 'list')
+				this.enqueueDirectory(path)
+			} else {
+				this.clearUnreadable(path)
+			}
+		}
+	}
+
+	private async statPath(path: string): Promise<RemoteStatResult> {
+		try {
+			return await statRemotePath(
+				this.settings,
+				this.token,
+				path,
+				this.throwIfCancelled,
+				() => this.emitProgress('retrying', path),
+				this.signal,
+			)
+		} catch (error) {
+			if (
+				error instanceof RequestUrlError &&
+				error.res.status === 403 &&
+				this.unreadablePaths.has(path)
+			) {
+				return { status: 'unreadable', statusText: 'HTTP 403' }
+			}
+			throw error
+		}
 	}
 
 	private getCachedNodeKind(normalizedPath: string): 'dir' | 'file' | 'none' {
@@ -796,6 +873,7 @@ export class ResumableWebDAVTraversal {
 			),
 			stat,
 		]
+		this.discoveredCount += this.nodes[parentKey].length - parentItems.length
 	}
 
 	private removeChildFromParent(parentKey: string, targetCmp: string): void {
@@ -924,14 +1002,7 @@ export class ResumableWebDAVTraversal {
 				const stat = listed?.get(item.key)
 				const result: RemoteStatResult = stat
 					? { status: 'ok', stat }
-					: await statRemotePath(
-							this.settings,
-							this.token,
-							item.key,
-							this.throwIfCancelled,
-							() => this.emitProgress('retrying', item.key),
-							this.signal,
-						)
+					: await this.statPath(item.key)
 				if (result.status === 'not-found') {
 					resolvedFiles.set(item.key, {
 						kind: 'missing-verify',
