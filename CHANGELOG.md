@@ -2,7 +2,7 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.7.0] - 2026-12-30
 
 - 增强同步安全性：引入远程 ETag 校验与冲突检测，防止覆盖本地最新编辑，并支持 HTTP 412 错误后重新规划任务。 (Enhance sync security: introduce remote ETag verification and conflict detection to prevent overwriting local edits, supporting task replanning on HTTP 412 errors.)
 - 新增冲突解决机制：提供交互式冲突解决器，支持按文件类型合并，并保留冲突的库版本。 (Add conflict resolution: introduce an interactive conflict resolver, support merging by file type, and preserve conflicting vault versions.)
