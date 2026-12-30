@@ -101,8 +101,12 @@ it('leaves a baseline from another directory untouched during startup migration'
 
 const ciphertext =
 	'AAECAwQFBgcICQoL1b7KeEALvsGVK/+9RmqTipaYvuoTVY0SxERA5wtYxF2iqaFhKMPO74FZI9LTsl8PycQInTI3V8Ib5co8WFqX6/4olr5vu7TsaUWJam3dTqC84ecpcpdEDX+BT486uRcvsPv9VAmO7HhYfsQx3Z8ZKA=='
+const migratedCredentials = {
+	account: '中性账号 🌱',
+	password: 'plain-neutral-value-42',
+}
 
-it('uses the decrypted username once, without persisting the retired login or reimporting after clear', async () => {
+it('migrates SSO to manual credentials with the same baseline and does not reimport after clear', async () => {
 	const mem = new MemoryVault({ name: 'SSO升级' })
 	const remoteBaseDir = '/SSO升级/'
 	const namespace = objectHash({
@@ -138,7 +142,11 @@ it('uses the decrypted username once, without persisting the retired login or re
 		isRecord,
 	)
 	const migrated = (await device.read()).value
-	expect(migrated).toMatchObject({ loginMode: 'sso', remoteDir: '/' })
+	expect(migrated).toMatchObject({
+		loginMode: 'manual',
+		remoteDir: 'SSO升级',
+		manualWebDavCredentials: migratedCredentials,
+	})
 	expect(migrated).not.toHaveProperty('ssoCredentials')
 
 	// Simulate a leftover namespace after a failed IndexedDB delete.
@@ -159,6 +167,101 @@ it('uses the decrypted username once, without persisting the retired login or re
 	} finally {
 		await syncRecordKV.unset(namespace)
 	}
+})
+
+it.each([
+	{
+		name: 'legacy manual account',
+		legacy: { account: 'manual-account' },
+		local: {},
+		expected: {
+			manualWebDavCredentials: { account: 'manual-account', password: '' },
+		},
+	},
+	{
+		name: 'device manual password',
+		legacy: {},
+		local: {
+			manualWebDavCredentials: { account: '', password: 'device-password' },
+		},
+		expected: {
+			manualWebDavCredentials: { account: '', password: 'device-password' },
+		},
+	},
+	{
+		name: 'new device SSO credentials',
+		legacy: {},
+		local: {
+			ssoCredentials: {
+				username: 'device-user',
+				userid: 'device-id',
+				access_token: 'device-token',
+			},
+		},
+		expected: {
+			ssoCredentials: { username: 'device-user', access_token: 'device-token' },
+		},
+	},
+	{
+		name: 'manual enterprise server',
+		legacy: { nutstoreEnterpriseBaseUrl: 'https://dav.example.test' },
+		local: {},
+		expected: { nutstoreEnterpriseBaseUrl: 'https://dav.example.test' },
+	},
+])(
+	'preserves $name when migrating legacy SSO settings',
+	async ({ name, legacy, local, expected }) => {
+		const mem = new MemoryVault({ name })
+		const host = migrationHost(mem, {
+			loginMode: 'sso',
+			oauthResponseText: ciphertext,
+			...legacy,
+		})
+		const device = localJson(
+			new LocalObjectStorage(mem.app).aead,
+			'settings.json',
+			isRecord,
+		)
+		await device.write(local)
+		await migrateSync(host)
+		expect((await device.read()).value).toMatchObject({
+			loginMode: 'sso',
+			...expected,
+		})
+		expect(await host.loadData()).toEqual({})
+	},
+)
+
+it('recovers the SSO import when saving the cleaned settings fails', async () => {
+	const mem = new MemoryVault({ name: 'sso-cleanup-retry' })
+	const legacy = {
+		loginMode: 'sso',
+		oauthResponseText: ciphertext,
+		remoteDir: '/notes/',
+	}
+	const host = migrationHost(mem, legacy)
+	const device = localJson(
+		new LocalObjectStorage(mem.app).aead,
+		'settings.json',
+		isRecord,
+	)
+	await device.write({ manualWebDavCredentials: { account: '', password: '' } })
+	mem.faults.onWrite = (path) =>
+		path === `${host.manifest.dir}/data.json`
+			? new Error('Could not save data.json')
+			: undefined
+	await expect(migrateSync(host)).rejects.toThrow('Could not save data.json')
+	expect(await host.loadData()).toEqual(legacy)
+	const migrated = (await device.read()).value
+	expect(migrated).toMatchObject({
+		loginMode: 'manual',
+		remoteDir: '/notes/',
+		manualWebDavCredentials: migratedCredentials,
+	})
+	mem.faults.onWrite = undefined
+	await migrateSync(host)
+	expect(await host.loadData()).toEqual({})
+	expect((await device.read()).value).toEqual(migrated)
 })
 
 it.each(['broken', '{"syncPolicy":"unknown"}'])(
@@ -198,10 +301,11 @@ it.each(['broken', '{"syncPolicy":"unknown"}'])(
 			isRecord,
 		)
 		expect((await device.read()).value).toMatchObject({
-			loginMode: 'sso',
+			loginMode: 'manual',
 			modules: { sync: 'disabled' },
 			remoteDir: 'docs',
 			syncPolicy: 'two-way',
+			manualWebDavCredentials: migratedCredentials,
 		})
 		expect(await host.loadData()).toEqual({ ai: { yolo: true } })
 	},

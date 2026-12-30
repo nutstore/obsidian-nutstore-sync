@@ -2,23 +2,21 @@ import { isEqual } from 'es-toolkit'
 import { trackMigration } from '~/events/migration-progress'
 import { asRecord, normalizeLocalSettings } from '~/settings/normalize-local'
 import { deviceSettingsSchema } from '../../versioned-types/device-settings'
+import type {
+	ManualWebDavCredentials,
+	WebDavCredentials,
+} from '../../versioned-types/device-settings/v2'
 import type { ModuleStateSeed } from '../../versioned-types/settings/v1'
 import type { SyncContext } from './migration'
-import {
-	migrateManualWebDavCredentials,
-	readManualWebDavCredentials,
-} from './manual-webdav-credentials'
+import { migrateManualWebDavCredentials } from './manual-webdav-credentials'
 
 export async function migrateDeviceSettings(
-	{ device, deviceFile }: SyncContext,
-	raw: Record<string, unknown>,
+	{ plugin, device, deviceFile }: SyncContext,
 	seed: ModuleStateSeed,
 	sync: Record<string, unknown>,
+	manual: ManualWebDavCredentials | undefined,
+	oauth: WebDavCredentials | undefined,
 ) {
-	const manual = readManualWebDavCredentials({
-		account: typeof raw.account === 'string' ? raw.account : '',
-		credential: typeof raw.credential === 'string' ? raw.credential : '',
-	})
 	const target = await device.read()
 	if (target.damaged) throw new Error('Could not read device settings')
 	if (
@@ -26,7 +24,8 @@ export async function migrateDeviceSettings(
 		!deviceFile &&
 		!Object.keys(sync).length &&
 		!seed.syncModule &&
-		!manual
+		!manual &&
+		!oauth
 	)
 		return
 	const local = normalizeLocalSettings({
@@ -38,7 +37,12 @@ export async function migrateDeviceSettings(
 		modules: { sync: seed.syncModule, ...asRecord(target.value?.modules) },
 	})
 	const persisted = deviceSettingsSchema.parse(
-		migrateManualWebDavCredentials(local, manual),
+		migrateManualWebDavCredentials(
+			local,
+			manual,
+			oauth,
+			plugin.app.vault.getName(),
+		),
 	)
 	const expected = JSON.parse(JSON.stringify(persisted)) as unknown
 	if (isEqual(target.value, expected)) return

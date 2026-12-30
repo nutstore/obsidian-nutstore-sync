@@ -10,42 +10,39 @@ const OBSIDIAN_SSO_KEY = toUint8Array(
 const decoder = new TextDecoder()
 
 /** Decode the encrypted OAuth response written by the released sync format. */
-export async function decryptOAuthUsername(raw: string): Promise<string> {
+export async function readOAuthCredentials(raw: unknown) {
+	if (typeof raw !== 'string') return undefined
 	const normalized = raw.replace(/\s+/g, '')
 	if (
 		normalized.length === 0 ||
 		normalized.length % 4 !== 0 ||
 		!/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)
 	) {
-		throw new Error('Invalid OAuth response')
+		return undefined
 	}
-	const packed = toUint8Array(normalized)
-	if (packed.byteLength < OAUTH_RESPONSE_IV_BYTES + OAUTH_RESPONSE_TAG_BYTES) {
-		throw new Error('Invalid OAuth response')
-	}
-	const key = await crypto.subtle.importKey(
-		'raw',
-		toArrayBuffer(OBSIDIAN_SSO_KEY),
-		{ name: 'AES-GCM' },
-		false,
-		['decrypt'],
-	)
-	const plaintext = await crypto.subtle.decrypt(
-		{
-			name: 'AES-GCM',
-			iv: toArrayBuffer(packed.slice(0, OAUTH_RESPONSE_IV_BYTES)),
-			tagLength: OAUTH_RESPONSE_TAG_BYTES * 8,
-		},
-		key,
-		toArrayBuffer(packed.slice(OAUTH_RESPONSE_IV_BYTES)),
-	)
-	let value: unknown
 	try {
-		value = JSON.parse(decoder.decode(plaintext)) as unknown
-	} catch (error) {
-		throw new Error('Invalid OAuth response', { cause: error })
+		const packed = toUint8Array(normalized)
+		if (packed.byteLength < OAUTH_RESPONSE_IV_BYTES + OAUTH_RESPONSE_TAG_BYTES)
+			return undefined
+		const key = await crypto.subtle.importKey(
+			'raw',
+			toArrayBuffer(OBSIDIAN_SSO_KEY),
+			{ name: 'AES-GCM' },
+			false,
+			['decrypt'],
+		)
+		const plaintext = await crypto.subtle.decrypt(
+			{
+				name: 'AES-GCM',
+				iv: toArrayBuffer(packed.slice(0, OAUTH_RESPONSE_IV_BYTES)),
+				tagLength: OAUTH_RESPONSE_TAG_BYTES * 8,
+			},
+			key,
+			toArrayBuffer(packed.slice(OAUTH_RESPONSE_IV_BYTES)),
+		)
+		const value: unknown = JSON.parse(decoder.decode(plaintext))
+		return webDavCredentialsSchema.safeParse(value).data
+	} catch {
+		return undefined
 	}
-	const parsed = webDavCredentialsSchema.safeParse(value)
-	if (!parsed.success) throw new Error('Invalid OAuth response')
-	return parsed.data.username.trim()
 }

@@ -1,6 +1,5 @@
 import { toUint8Array } from 'js-base64'
 import type { App, Vault } from 'obsidian'
-import { decryptOAuthUsername } from './oauth-response'
 import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
 import { objectHash } from 'ohash'
 import { trackMigration } from '~/events/migration-progress'
@@ -179,18 +178,12 @@ async function pruneBaseBlobs(
 	}
 }
 
-async function sourceAccount(raw: Record<string, unknown>) {
-	if (raw.loginMode === 'manual')
-		return typeof raw.account === 'string' ? raw.account.trim() : undefined
-	if (typeof raw.oauthResponseText === 'string')
-		return decryptOAuthUsername(raw.oauthResponseText)
-}
-
 /** The cache is disposable. Retire this namespace even if the binding or copy fails. */
 export async function migrateIndexedDbBaseline(
 	app: App,
 	raw: Record<string, unknown>,
 	remoteBaseDir: string,
+	account: string | undefined,
 ) {
 	const namespace = getIndexedDbNamespace(app.vault, remoteBaseDir)
 	let records: Map<string, unknown> | null = null
@@ -198,7 +191,6 @@ export async function migrateIndexedDbBaseline(
 	try {
 		records = await syncRecordKV.get(namespace)
 		if (!syncRecordKV.isUsingIndexedDb()) return
-		const account = await sourceAccount(raw)
 		if (!account) return
 		const endpoint = getNutstoreDavEndpoint({
 			loginMode: raw.loginMode === 'manual' ? 'manual' : 'sso',
