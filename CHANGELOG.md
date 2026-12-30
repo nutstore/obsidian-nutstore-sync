@@ -2,7 +2,7 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.7.2] - 2026-12-30
 
 * 对移动端兼容的本地存储 Obsidian App ID 进行哈希处理 | Hash Obsidian app IDs for mobile-compatible local storage
 
