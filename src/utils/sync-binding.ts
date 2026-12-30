@@ -1,4 +1,4 @@
-import { sha256 } from 'ohash'
+import { sha256Text } from '~/utils/sha256'
 import { normalizeNutstoreBaseUrl } from './nutstore-endpoints'
 import { stdRemotePath } from './std-remote-path'
 
@@ -25,7 +25,7 @@ export function getSyncBindingKey(
 	const endpoint = normalizeBindingEndpoint(remoteEndpoint)
 	const account = remoteAccountId.trim()
 	const baseDir = stdRemotePath(remoteBaseDir)
-	const digest = sha256(
+	const digest = sha256Text(
 		JSON.stringify([SYNC_BINDING_SCHEMA_VERSION, endpoint, account, baseDir]),
 	)
 	return `v${SYNC_BINDING_SCHEMA_VERSION}/${digest}`

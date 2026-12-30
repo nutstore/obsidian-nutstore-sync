@@ -1,4 +1,4 @@
-import { sha256 } from 'ohash'
+import { sha256Text } from '~/utils/sha256'
 
 /**
  * The Markdown file is the only source of truth. Every nonblank physical line
@@ -39,7 +39,7 @@ function entryOf(line: PhysicalLine): MemoryEntry | undefined {
 	// Reuse the bundled pure-JS SHA-256: 48 bits keep references short without
 	// adding dependencies, async hashing, or a second source of memory state.
 	return line.text.trim()
-		? { id: sha256(line.text).slice(0, 12), text: line.text }
+		? { id: sha256Text(line.text).slice(0, 12), text: line.text }
 		: undefined
 }
 

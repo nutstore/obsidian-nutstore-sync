@@ -3,6 +3,7 @@
 		"filenameUnsupportedChars": "File {{path}} contains unsupported characters: {{chars}}"
 	},
 	"settings": {
+		"storageUnavailable": "Nutstore Sync could not open local storage. Saving device settings is paused. Check vault permissions and reload the plugin.",
 		"deviceReadFailed": "Could not read the device settings. Available settings are in use. Saving the current device settings will replace the unreadable file.",
 		"saveCurrentDeviceSettings": "Save current device settings",
 		"deviceSettingsSaved": "Device settings saved.",

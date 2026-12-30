@@ -26,7 +26,7 @@ import {
 	pickSyncSettings,
 } from '~/settings/normalize-local'
 import type { NutstoreSettings } from '~/settings/types'
-import { LocalObjectStorage } from '~/storage'
+import { isLocalStorageAvailable, LocalObjectStorage } from '~/storage'
 import { AsyncMutex } from '~/utils/async-lock'
 import type { FilterPathTarget } from '~/utils/filter-rules'
 import {
@@ -270,22 +270,32 @@ export default class SettingsService extends BaseService {
 		})
 	}
 
+	private async readLocalSettings() {
+		if (!isLocalStorageAvailable(this.plugin.app.vault)) return
+		try {
+			return await this.localState.read()
+		} catch (error) {
+			logger.error('Could not open device settings', error)
+		}
+	}
+
 	async loadLocalSettings() {
-		const current = asRecord(this.plugin.localSettings)
-		const { value: stored, damaged } = await this.localState
-			.read()
-			.catch((error: unknown) => {
-				logger.error('Could not read device settings', error)
-				return { value: undefined, damaged: true }
-			})
+		const snapshot = await this.readLocalSettings()
 		this.plugin.localSettings = normalizeLocalSettings(
-			stored ?? (damaged ? current : undefined),
+			!snapshot || snapshot.damaged
+				? asRecord(this.plugin.localSettings)
+				: snapshot.value,
 		)
 		this.copyLocalSyncToRuntime()
 		this.copyAiPreferencesToRuntime()
 		this.deviceSettingsNotice?.hide()
 		this.deviceSettingsNotice = undefined
-		if (damaged) this.showDeviceSettingsReadFailure()
+		if (!snapshot)
+			this.deviceSettingsNotice = new Notice(
+				i18n.t('settings.storageUnavailable'),
+				0,
+			)
+		else if (snapshot.damaged) this.showDeviceSettingsReadFailure()
 		return this.plugin.localSettings
 	}
 

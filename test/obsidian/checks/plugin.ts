@@ -648,6 +648,15 @@ export async function rendersSyncProgressAndScanIssues(app: App) {
 /** Exercise all four Sync x AI module combinations, real command registrations, and cold reload. */
 export async function hotTogglesFeatureModules(app: App) {
 	let plugin = getProductionPlugin(app)
+	const appId = (app as App & { appId: string }).appId
+	const digest = await crypto.subtle.digest(
+		'SHA-256',
+		new TextEncoder().encode(appId),
+	)
+	const directory = Array.from(new Uint8Array(digest), (byte) =>
+		byte.toString(16).padStart(2, '0'),
+	).join('')
+	const localPath = `${app.vault.configDir}/plugins/${PLUGIN_ID}/.local/${directory}/aead/data/settings.json`
 	const original = { ...plugin.localSettings.modules }
 	const state = (enabled: boolean) =>
 		enabled ? MODULE_STATE.Enabled : MODULE_STATE.Disabled
@@ -688,9 +697,6 @@ export async function hotTogglesFeatureModules(app: App) {
 					'Disabled AI opened or retained a ChatBox',
 				)
 			}
-			const appId = (app as typeof app & { appId: string }).appId
-			const localDir = `${app.vault.configDir}/plugins/${PLUGIN_ID}/.local/${appId}`
-			const localPath = `${localDir}/aead/data/settings.json`
 			const localBytes = new Uint8Array(
 				await app.vault.adapter.readBinary(localPath),
 			)

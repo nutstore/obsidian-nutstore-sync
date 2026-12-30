@@ -1,5 +1,5 @@
 import { fromUint8Array, toUint8Array } from 'js-base64'
-import { sha256 } from 'ohash'
+import { sha256Text } from '~/utils/sha256'
 import { join } from 'path-browserify'
 import {
 	getLocalObjectStorageDir,
@@ -35,7 +35,7 @@ function randomBytes(length: number) {
 }
 
 function secretIdForApp(appId: string) {
-	return `${SECRET_PREFIX}${sha256(appId).slice(0, 32)}`
+	return `${SECRET_PREFIX}${sha256Text(appId).slice(0, 32)}`
 }
 
 function decodeKey(secret: string) {
