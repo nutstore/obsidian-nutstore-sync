@@ -1,6 +1,5 @@
 import { groupBy } from 'es-toolkit'
 import type { App, Vault } from 'obsidian'
-import { sha256 } from 'ohash'
 import type NutstorePlugin from '~/index'
 import { isDigest } from '~/model/stat.model'
 import { isSyncRecordModel } from '~/model/sync-record.model'
@@ -13,11 +12,12 @@ import { getIOIdentity } from '~/modules/guard-io'
 import type { AsyncMutex } from '~/utils/async-lock'
 import { normalizeVaultPath } from '~/utils/normalize-vault-path'
 import { getNutstoreDavEndpoint } from '~/utils/nutstore-endpoints'
-import { sha256Hex } from '~/utils/sha256'
+import { sha256Hex, sha256Text } from '~/utils/sha256'
 import { getSyncBindingKey } from '~/utils/sync-binding'
 import { isTraversalCacheCompatible } from '~/utils/traversal-cache-compat'
 import {
 	getAdapterPathMutex,
+	getObsidianAppId,
 	type LocalStorageHost,
 } from '~/utils/local-vault-io'
 import {
@@ -30,7 +30,6 @@ import {
 	type LocalKVResult,
 	LocalObjectStorage,
 } from '~/storage'
-import { getObsidianAppId } from '~/utils/local-vault-io'
 
 const encoder = new TextEncoder()
 
@@ -62,7 +61,7 @@ function isBaselineBucketId(value: string): value is BaselineBucketId {
 }
 
 export function getBaselineBucketId(path: string): BaselineBucketId {
-	const hash = sha256(normalizeVaultPath(path))
+	const hash = sha256Text(normalizeVaultPath(path))
 	const id = hash[0]
 	if (!id || !isBaselineBucketId(id)) {
 		throw new Error(`Invalid baseline bucket digest for path: ${path}`)
@@ -111,14 +110,13 @@ function assertKVOk<T>(result: LocalKVResult<T>, action: string): T {
 }
 
 /**
- * 16-bucket sharded baseline store (`baseline/[0-f].json`) keyed by `sha256(path)[0]`.
+ * 16-bucket sharded baseline store (`baseline/[0-f].json`) keyed by `sha256Text(path)[0]`.
  *
  * Reads all present buckets concurrently; writes and clears only buckets whose
  * serialized snapshot actually changed.
  */
 export class BaselineStore {
 	private readonly mutex: AsyncMutex
-	private readonly vault: Vault
 	private get diskState(): Map<BaselineBucketId, BucketDiskState> | undefined {
 		return baselineDiskStates
 			.get(getIOIdentity(this.vault.adapter))
@@ -142,12 +140,11 @@ export class BaselineStore {
 	}
 
 	constructor(
-		host: LocalStorageHost,
+		private readonly vault: Vault,
 		private readonly kv: LocalBinaryKV,
 		readonly prefix: string,
 	) {
-		this.vault = host.vault
-		this.mutex = getAdapterPathMutex(host.vault.adapter, prefix)
+		this.mutex = getAdapterPathMutex(vault.adapter, prefix)
 	}
 
 	bucketKey(id: BaselineBucketId): string {
@@ -362,19 +359,11 @@ export class SyncLocalState {
 		endpoint: string,
 		readonly remoteBaseDir: string,
 	) {
-		const localHost: LocalStorageHost =
-			'appId' in host && typeof host.appId === 'string'
-				? host
-				: {
-						vault: host.vault,
-						secretStorage: host.secretStorage,
-						appId: getObsidianAppId(host as App),
-					}
 		const binding = getSyncBindingKey(account, endpoint, remoteBaseDir)
 		this.keyPrefix = `bindings/${binding}`
-		this.kv = new LocalObjectStorage(localHost).plain
+		this.kv = new LocalObjectStorage(host).plain
 		this.baseline = new BaselineStore(
-			localHost,
+			host.vault,
 			this.kv,
 			`${this.keyPrefix}/baseline`,
 		)

@@ -1,7 +1,9 @@
 import type { Plugin } from 'obsidian'
 import { migrateChatSessions } from '~/migrations/lsm/chat/migration'
 import { migrateChatboxInputHeight } from '~/migrations/lsm/chat-input-height/migration'
+import { migrateLocalStorage } from '~/migrations/lsm/local-storage/migration'
 import { migrateSync } from '~/migrations/lsm/sync/migration'
+import { isLocalStorageAvailable, setLocalStorageAvailable } from '~/storage'
 import logger from '~/utils/logger'
 import { BaseService } from './service.interface'
 
@@ -12,8 +14,16 @@ export default class MigrationService extends BaseService {
 	}
 
 	override async onload() {
+		const { app } = this.plugin
 		try {
-			await migrateSync(this.plugin)
+			await migrateLocalStorage(app)
+			setLocalStorageAvailable(app.vault, true)
+		} catch (error) {
+			setLocalStorageAvailable(app.vault, false)
+			logger.warn('Local storage migration did not complete', error)
+		}
+		try {
+			if (isLocalStorageAvailable(app.vault)) await migrateSync(this.plugin)
 		} catch (error) {
 			logger.warn('Sync migration did not complete', error)
 		}

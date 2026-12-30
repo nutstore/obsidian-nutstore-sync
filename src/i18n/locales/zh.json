@@ -3,6 +3,7 @@
 		"filenameUnsupportedChars": "文件 {{path}} 包含不支持的字符：{{chars}}"
 	},
 	"settings": {
+		"storageUnavailable": "坚果云同步无法打开本地存储，已暂停保存设备设置。请检查笔记库的读写权限后重新加载插件。",
 		"deviceReadFailed": "无法读取设备设置，已使用可用设置。保存当前设备设置会覆盖无法读取的文件。",
 		"saveCurrentDeviceSettings": "保存当前设备设置",
 		"deviceSettingsSaved": "已保存设备设置。",

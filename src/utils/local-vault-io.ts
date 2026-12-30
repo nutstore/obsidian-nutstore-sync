@@ -9,6 +9,7 @@ import { join } from 'path-browserify'
 import { getIOIdentity } from '~/modules/guard-io'
 import { AsyncMutex } from '~/utils/async-lock'
 import { normalizeVaultPath } from '~/utils/normalize-vault-path'
+import { sha256Text } from '~/utils/sha256'
 
 import { arrayBufferEquals } from './array-buffer-equals'
 
@@ -236,7 +237,7 @@ const locks = new WeakMap<object, Map<string, AsyncMutex>>()
 export interface LocalStorageHost {
 	readonly vault: Vault
 	readonly secretStorage: SecretStorage
-	/** Obsidian's device-local app identifier. */
+	/** Raw Obsidian identifier, also bound to encrypted local data. */
 	readonly appId: string
 }
 
@@ -246,19 +247,21 @@ export function getLocalStateDir(configDir: string) {
 	)
 }
 
-const LOCAL_APP_ID = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
-
-/** Read Obsidian's per-app identifier from its private API in one place. */
-export function getObsidianAppId(app: App): string {
-	const appId = (app as App & { appId?: unknown }).appId
-	if (typeof appId !== 'string' || !LOCAL_APP_ID.test(appId))
+function requireAppId(appId: unknown): string {
+	if (typeof appId !== 'string' || !appId)
 		throw new Error('Obsidian appId is unavailable or invalid')
 	return appId
 }
 
+/** Mobile identifiers may be vault paths. Keep the exact value for key lookup and AEAD. */
+export function getObsidianAppId(
+	app: Pick<App, 'vault'> & { appId?: unknown },
+) {
+	return requireAppId(app.appId)
+}
+
 export function getLocalObjectStorageDir(configDir: string, appId: string) {
-	if (!LOCAL_APP_ID.test(appId)) throw new Error('Invalid Obsidian appId')
-	return join(getLocalStateDir(configDir), appId)
+	return join(getLocalStateDir(configDir), sha256Text(requireAppId(appId)))
 }
 
 export function getAdapterPathMutex(

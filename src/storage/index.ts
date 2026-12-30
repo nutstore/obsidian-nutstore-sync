@@ -1,6 +1,7 @@
 import { deflateSync, inflateSync } from 'fflate'
-import type { App, SecretStorage, Vault } from 'obsidian'
+import type { App, Vault } from 'obsidian'
 import { dirname, join } from 'path-browserify'
+import { getIOIdentity } from '~/modules/guard-io'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import { getLocalVaultCipher, LocalCryptoError } from './aead'
 import {
@@ -32,7 +33,18 @@ export interface LocalBinaryKV {
 	list(prefix?: string): Promise<LocalKVResult<string[]>>
 }
 
-type LocalStorageKind = 'plain' | 'aead'
+// A failed directory move must not let a first write strand the old data.
+const unavailable = new WeakSet<object>()
+
+export function setLocalStorageAvailable(vault: Vault, available: boolean) {
+	const identity = getIOIdentity(vault.adapter)
+	if (available) unavailable.delete(identity)
+	else unavailable.add(identity)
+}
+
+export function isLocalStorageAvailable(vault: Vault) {
+	return !unavailable.has(getIOIdentity(vault.adapter))
+}
 
 const KEY_SEGMENT = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 const WINDOWS_RESERVED = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i
@@ -105,15 +117,12 @@ function validKey(key: string) {
 
 function createKV(
 	host: LocalStorageHost,
-	kind: LocalStorageKind,
+	directory: string,
+	kind: 'plain' | 'aead',
 ): LocalBinaryKV {
 	const { vault } = host
 	const { adapter } = vault
-	const root = join(
-		getLocalObjectStorageDir(vault.configDir, host.appId),
-		kind,
-		'data',
-	)
+	const root = join(directory, kind, 'data')
 	const cipher = kind === 'aead' ? getLocalVaultCipher(host) : undefined
 
 	async function run<T>(
@@ -121,6 +130,8 @@ function createKV(
 		operation: (path: string) => Promise<LocalKVResult<T>>,
 		directory = false,
 	): Promise<LocalKVResult<T>> {
+		if (!isLocalStorageAvailable(vault))
+			return failure('io', 'Local storage is unavailable')
 		const relative = directory && key.endsWith('/') ? key.slice(0, -1) : key
 		if (!(directory && key === '') && !validKey(relative)) {
 			return failure('invalid-key', `Invalid local storage key: ${key}`)
@@ -201,20 +212,13 @@ export class LocalObjectStorage {
 	readonly aead: LocalBinaryKV
 
 	constructor(
-		host:
-			| LocalStorageHost
-			| App
-			| { vault: Vault; secretStorage: SecretStorage; appId?: unknown },
+		host: Pick<App, 'vault' | 'secretStorage'> & { appId?: unknown },
 	) {
-		const localHost: LocalStorageHost =
-			'appId' in host && typeof host.appId === 'string'
-				? (host as LocalStorageHost)
-				: {
-						vault: host.vault,
-						secretStorage: host.secretStorage,
-						appId: getObsidianAppId(host as App),
-					}
-		this.plain = createKV(localHost, 'plain')
-		this.aead = createKV(localHost, 'aead')
+		const { vault, secretStorage } = host
+		const appId = getObsidianAppId(host)
+		const directory = getLocalObjectStorageDir(vault.configDir, appId)
+		const localHost = { vault, secretStorage, appId }
+		this.plain = createKV(localHost, directory, 'plain')
+		this.aead = createKV(localHost, directory, 'aead')
 	}
 }

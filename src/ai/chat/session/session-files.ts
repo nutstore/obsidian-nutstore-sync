@@ -3,7 +3,7 @@ import {
 	isSessionFilePayload,
 } from '~/migrations/versioned-types/chat-session'
 import { normalizePath, type App } from 'obsidian'
-import { sha256 } from 'ohash'
+import { sha256Text } from '~/utils/sha256'
 import { dirname } from 'path-browserify'
 import { isAbortError } from '~/utils/abort'
 import { runAsyncPool } from '~/utils/async-pool'
@@ -28,7 +28,7 @@ export const CHAT_ROOT_DIR = '.agents/nutstore-sync'
 export const CHAT_SESSIONS_DIR = `${CHAT_ROOT_DIR}/sessions/v2`
 
 export function getChatSessionPath(id: string) {
-	return sessionPath(id, `${CHAT_SESSIONS_DIR}/${sha256(id)[0]}`)
+	return sessionPath(id, `${CHAT_SESSIONS_DIR}/${sha256Text(id)[0]}`)
 }
 
 export function getChatSessionId(path: string) {
@@ -36,7 +36,7 @@ export function getChatSessionId(path: string) {
 	if (!path.startsWith(prefix)) return
 	const [bucket, name, ...extra] = path.slice(prefix.length).split('/')
 	const id = name && sessionIdFromFilename(name)
-	if (id && !extra.length && sha256(id)[0] === bucket) return id
+	if (id && !extra.length && sha256Text(id)[0] === bucket) return id
 }
 
 export class SessionFileCorruptError extends Error {

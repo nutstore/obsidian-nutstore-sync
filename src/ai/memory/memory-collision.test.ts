@@ -1,19 +1,20 @@
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it } from 'vitest'
 import { editMemoryNote, listMemoryEntries } from './memory-note'
 
-// Exercise ambiguity deliberately instead of relying on a natural hash collision.
-vi.mock('ohash', () => ({ sha256: () => '012345abcdef'.repeat(6) }))
-
-const FIRST = 'Prefers metric units 偏好公制单位 📏'
-const SECOND = 'Weekly review 每周复盘 🗓️'
+// UTF-8 encoding replaces a lone surrogate with U+FFFD. Both distinct
+// JS strings therefore produce the same bytes for the memory reference.
+const FIRST = 'Weekly review 每周复盘 \uFFFD'
+const SECOND = 'Weekly review 每周复盘 \uD800'
 
 describe('memory hash ambiguity', () => {
 	it('rejects a hash matching different text before applying any part of the edit', () => {
 		const note = `${FIRST}\n${SECOND}\n`
-		const reference = listMemoryEntries(note)[0].id
+		const [first, second] = listMemoryEntries(note)
+		expect(first.text).not.toBe(second.text)
+		expect(first.id).toBe(second.id)
 		expect(() =>
 			editMemoryNote(note, {
-				forget: [reference],
+				forget: [first.id],
 				remember: ['Drafts in inbox 草稿收件箱 📥'],
 			}),
 		).toThrow('ambiguous memory IDs, nothing was changed')
