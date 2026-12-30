@@ -450,6 +450,11 @@ export class MemoryVault {
 			write: async (path: string, data: string, options) => {
 				this.writeNode(path, encoder.encode(data), options, true)
 			},
+			process: async (path, transform, options) => {
+				const data = transform(decoder.decode(readFileNode(path).bytes))
+				this.writeNode(path, encoder.encode(data), options, true)
+				return data
+			},
 			writeBinary: async (path: string, data: ArrayBuffer, options) => {
 				this.writeNode(path, toBytes(data), options, true)
 			},

@@ -36,6 +36,12 @@ describe('shouldSubmitChatInput', () => {
 })
 
 describe('formatTime', () => {
+	it('hides missing times and displays the Unix epoch', () => {
+		expect(formatTime(undefined)).toBe('')
+		expect(formatTime(null)).toBe('')
+		expect(formatTime(0)).not.toBe('')
+	})
+
 	it('falls back without Intl', () => {
 		vi.stubGlobal('Intl', undefined)
 		try {

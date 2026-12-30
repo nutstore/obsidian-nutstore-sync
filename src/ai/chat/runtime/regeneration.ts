@@ -1,4 +1,8 @@
-import type { AppUIMessage, ChatSessionIndexItem } from '~/ai/chat/types'
+import type {
+	AppUIMessage,
+	ChatSession,
+	ChatSessionIndexItem,
+} from '~/ai/chat/types'
 import type { ReversibleToolOp, ToolTiming } from '~/migrations/versioned-types'
 
 export interface RegenerationTransaction {
@@ -8,7 +12,7 @@ export interface RegenerationTransaction {
 	originalOperations: Record<string, ReversibleToolOp[]>
 	originalToolTimings: Record<string, ToolTiming>
 	originalReadVaultPaths?: string[]
-	originalSessionUpdatedAt: number
+	originalSessionUpdatedAt: ChatSession['updatedAt']
 	originalSessionIndexItem?: ChatSessionIndexItem
 	prefixLength: number
 	suffix: AppUIMessage[]

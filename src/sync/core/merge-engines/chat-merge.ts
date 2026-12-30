@@ -11,8 +11,10 @@ import type {
 } from '~/migrations/versioned-types'
 import { isSessionFilePayload } from '~/migrations/versioned-types/chat-session'
 import {
+	getMessageTimestamp,
 	getUnsupportedChatMetaSchemaVersion,
 	getUnsupportedChatSessionSchemaVersion,
+	getSessionActivityTime,
 } from '~/ai/chat/session/session-schema'
 import { isChatMetaPath, isChatSessionPath } from '../path-classifier'
 import type {
@@ -394,13 +396,6 @@ function getMessageId(message: PersistedMessage): string | undefined {
 		: undefined
 }
 
-function getMessageTimestamp(message: PersistedMessage): number | undefined {
-	const createdAt = message?.metadata?.createdAt
-	return typeof createdAt === 'number' && Number.isFinite(createdAt)
-		? createdAt
-		: undefined
-}
-
 function mergeMessage(
 	base: PersistedMessage | undefined,
 	local: PersistedMessage,
@@ -753,10 +748,8 @@ function mergeAgentState(
 		mergedStatus = preferRemote ? remote.status : local.status
 	}
 
-	mergedAgent.createdAt =
-		typeof local.createdAt === 'number' && typeof remote.createdAt === 'number'
-			? Math.min(local.createdAt, remote.createdAt)
-			: local.createdAt || remote.createdAt
+	const createdAt = earliestCreation(local.createdAt, remote.createdAt)
+	if (createdAt !== undefined) mergedAgent.createdAt = createdAt
 	mergedAgent.status = mergedStatus
 
 	const startedAt = mergeGenericValue(
@@ -806,6 +799,15 @@ function getFiniteTimestamp(value: unknown): number {
 	return typeof value === 'number' && Number.isFinite(value) ? value : 0
 }
 
+function earliestCreation(
+	left: PersistedChatSession['createdAt'],
+	right: PersistedChatSession['createdAt'],
+) {
+	if (left != null && right != null) return Math.min(left, right)
+	if (left != null || right != null) return left ?? right
+	return left === null || right === null ? null : undefined
+}
+
 function mergeSessionObjects(
 	base: PersistedChatSession | undefined,
 	local: PersistedChatSession,
@@ -846,19 +848,19 @@ function mergeSessionObjects(
 		}
 	}
 
-	merged.createdAt = Math.min(
-		getFiniteTimestamp(local.createdAt) || Number.MAX_SAFE_INTEGER,
-		getFiniteTimestamp(remote.createdAt) || Number.MAX_SAFE_INTEGER,
-	)
-	if (merged.createdAt === Number.MAX_SAFE_INTEGER) {
-		merged.createdAt = 0
+	const createdAt = earliestCreation(local.createdAt, remote.createdAt)
+	if (createdAt !== undefined) merged.createdAt = createdAt
+	// Only persist actual timestamps. An inferred activity time is a comparison
+	// key, even when both sides have messages with known dates.
+	if (local.updatedAt != null || remote.updatedAt != null) {
+		merged.updatedAt = Math.max(
+			baseCurrent?.updatedAt ?? -Infinity,
+			local.updatedAt ?? -Infinity,
+			remote.updatedAt ?? -Infinity,
+		)
+	} else if (local.updatedAt === null || remote.updatedAt === null) {
+		merged.updatedAt = null
 	}
-
-	merged.updatedAt = Math.max(
-		baseCurrent ? getFiniteTimestamp(baseCurrent.updatedAt) : 0,
-		getFiniteTimestamp(local.updatedAt),
-		getFiniteTimestamp(remote.updatedAt),
-	)
 
 	const disabledMcpServers = mergeStringSetArray(
 		baseCurrent?.disabledMcpServers,
@@ -870,11 +872,21 @@ function mergeSessionObjects(
 		merged.disabledMcpServers = disabledMcpServers
 	}
 
+	const { master: baseMaster, ...baseFields } = baseCurrent?.subagents ?? {}
+	const { master: localMaster, ...localFields } = local.subagents
+	const { master: remoteMaster, ...remoteFields } = remote.subagents
+	const fields = mergeGenericValue(
+		baseCurrent ? baseFields : MISSING,
+		localFields,
+		remoteFields,
+		preferRemote,
+	)
 	merged.subagents = {
+		...(isPlainObject(fields) ? fields : {}),
 		master: mergeAgentState(
-			baseCurrent?.subagents.master,
-			local.subagents.master,
-			remote.subagents.master,
+			baseMaster,
+			localMaster,
+			remoteMaster,
 			baseCurrent !== undefined,
 			preferRemote,
 		),
@@ -953,34 +965,72 @@ function mergeChatSession({
 		}
 	}
 
-	const localPayload =
-		localResult.kind === 'ok' ? localResult.payload : undefined
-	const remotePayload =
-		remoteResult.kind === 'ok' ? remoteResult.payload : undefined
-
-	if (!localPayload && !remotePayload) {
+	if (localResult.kind !== 'ok' || remoteResult.kind !== 'ok') {
+		const valid = localResult.kind === 'ok' ? localResult : remoteResult
+		if (valid.kind === 'ok') {
+			return {
+				success: true,
+				mergedText:
+					valid === localResult ? localContentText : remoteContentText,
+			}
+		}
 		return {
 			success: false,
 			conflictReason: 'invalid-syntax',
 			error: 'Invalid chat session JSON on both local and remote',
 		}
 	}
-	if (!localPayload) {
-		return { success: true, mergedText: remoteContentText }
-	}
-	if (!remotePayload) {
-		return { success: true, mergedText: localContentText }
-	}
 
+	const localPayload = localResult.payload
+	const remotePayload = remoteResult.payload
 	const baseResult =
 		hasBase && baseContentText
 			? parseSessionPayload(baseContentText)
 			: ({ kind: 'invalid' } as const)
 	const basePayload = baseResult.kind === 'ok' ? baseResult.payload : undefined
-	const effectiveHasBase = hasBase && basePayload !== undefined
+	const merged = mergeSessionPayloads(basePayload, localPayload, remotePayload)
+	if (!merged)
+		return {
+			success: false,
+			conflictReason: 'unsupported-schema',
+			error: 'Chat snapshots cannot be merged into a valid session',
+		}
+	return {
+		success: true,
+		mergedText:
+			merged === remotePayload
+				? remoteContentText
+				: merged === localPayload
+					? localContentText
+					: stringifyJsonWithIndent(merged, detectJsonIndent(localContentText)),
+	}
+}
 
-	const localUpdatedAt = getFiniteTimestamp(localPayload.session.updatedAt)
-	const remoteUpdatedAt = getFiniteTimestamp(remotePayload.session.updatedAt)
+// Both vault saves and WebDAV conflicts merge JSON snapshots. Reuse an
+// unchanged side so its original bytes (including formatting) can survive.
+export function mergeSessionPayloads(
+	basePayload: ChatSessionFilePayload | undefined,
+	localPayload: ChatSessionFilePayload,
+	remotePayload: ChatSessionFilePayload,
+): ChatSessionFilePayload | undefined {
+	const { id } = localPayload.session
+	if (
+		remotePayload.session.id !== id ||
+		(basePayload && basePayload.session.id !== id)
+	)
+		return
+	if (
+		isEqual(localPayload, remotePayload) ||
+		isEqual(localPayload, basePayload)
+	)
+		return remotePayload
+	if (isEqual(remotePayload, basePayload)) return localPayload
+
+	const effectiveHasBase = basePayload !== undefined
+	const localUpdatedAt =
+		getSessionActivityTime(localPayload.session) ?? -Infinity
+	const remoteUpdatedAt =
+		getSessionActivityTime(remotePayload.session) ?? -Infinity
 	const preferRemote = remoteUpdatedAt > localUpdatedAt
 
 	const mergedPayload = Object.create(null) as Record<string, unknown>
@@ -1015,11 +1065,9 @@ function mergeChatSession({
 		preferRemote,
 	)
 
-	const indent = detectJsonIndent(localContentText)
-	return {
-		success: true,
-		mergedText: stringifyJsonWithIndent(mergedPayload, indent),
-	}
+	if (isEqual(mergedPayload, remotePayload)) return remotePayload
+	if (isEqual(mergedPayload, localPayload)) return localPayload
+	return isSessionFilePayload(mergedPayload) ? mergedPayload : undefined
 }
 
 function isValidChatMeta(value: unknown): value is ChatMetaFile {

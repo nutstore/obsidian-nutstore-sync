@@ -419,8 +419,16 @@ async function buildSessionMarkdown(
 		`${toYamlKeyLabel(frontmatter.title)}: ${JSON.stringify(toMarkdownHeadingText(title))}`,
 		`${toYamlKeyLabel(frontmatter.sessionId)}: ${JSON.stringify(session.id)}`,
 		`${toYamlKeyLabel(frontmatter.exportedAt)}: ${JSON.stringify(new Date().toLocaleString())}`,
-		`${toYamlKeyLabel(frontmatter.createdAt)}: ${JSON.stringify(new Date(session.createdAt).toLocaleString())}`,
-		`${toYamlKeyLabel(frontmatter.updatedAt)}: ${JSON.stringify(new Date(session.updatedAt).toLocaleString())}`,
+		...(session.createdAt == null
+			? []
+			: [
+					`${toYamlKeyLabel(frontmatter.createdAt)}: ${JSON.stringify(new Date(session.createdAt).toLocaleString())}`,
+				]),
+		...(session.updatedAt == null
+			? []
+			: [
+					`${toYamlKeyLabel(frontmatter.updatedAt)}: ${JSON.stringify(new Date(session.updatedAt).toLocaleString())}`,
+				]),
 		`${toYamlKeyLabel(frontmatter.model)}: ${JSON.stringify(sessionModel || null)}`,
 		`${toYamlKeyLabel(frontmatter.includeToolMessages)}: ${includeToolMessages ? 'true' : 'false'}`,
 		`${toYamlKeyLabel(frontmatter.pluginVersion)}: ${JSON.stringify(pluginVersion)}`,
@@ -435,6 +443,14 @@ async function buildSessionMarkdown(
 		masterAgent.timeline,
 		masterAgent.toolTimings,
 	)) {
+		const time = record.metadata?.createdAt ?? session.createdAt
+		const timeLines =
+			time == null
+				? []
+				: [
+						`${i18n.t('chatbox.exportMeta.messageTime')}: ${new Date(time).toLocaleString()}`,
+						'',
+					]
 		const userContextLines =
 			record.role === 'user'
 				? await buildUserContextMarkdown(
@@ -448,8 +464,7 @@ async function buildSessionMarkdown(
 			lines.push(
 				`### ${record.role === 'user' ? `👤 ${i18n.t('chatbox.exportRole.user')}` : getModelLabel(session, record)}`,
 				'',
-				`${i18n.t('chatbox.exportMeta.messageTime')}: ${new Date(record.metadata?.createdAt ?? session.createdAt).toLocaleString()}`,
-				'',
+				...timeLines,
 			)
 			if (userContextLines.length > 0) {
 				lines.push(...userContextLines)
@@ -464,10 +479,7 @@ async function buildSessionMarkdown(
 				continue
 			}
 			lines.push(`### ${getBlockHeadingLabel(session, record, block)}`, '')
-			lines.push(
-				`${i18n.t('chatbox.exportMeta.messageTime')}: ${new Date(record.metadata?.createdAt ?? session.createdAt).toLocaleString()}`,
-				'',
-			)
+			lines.push(...timeLines)
 			const blockLines = await buildDisplayBlockMarkdown(
 				vault,
 				block,

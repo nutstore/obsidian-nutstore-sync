@@ -192,7 +192,12 @@ export class TaskManager implements AgentCommunication {
 
 	/** Pre-existing artifacts remain immutable, with a deterministic identity for deduplication. */
 	private ensureExecutionHistory(session: ChatSession, agent: ChatAgentState) {
-		if (agent.executions?.length || !agent.resultPath) return false
+		if (
+			agent.executions?.length ||
+			!agent.resultPath ||
+			agent.createdAt == null
+		)
+			return false
 		const id = `preexisting-${agent.id}`
 		agent.executions = [
 			{
@@ -615,7 +620,7 @@ export class TaskManager implements AgentCommunication {
 		if (isTerminalAgent(parent) || origin.signal.aborted) {
 			throw createAbortError('Task origin cancelled')
 		}
-		const agent: ChatAgentState = {
+		const agent: ChatAgentState['subagents'][string] = {
 			id: agentId,
 			type: definition.id,
 			model: selectedModel,
@@ -744,7 +749,7 @@ export class TaskManager implements AgentCommunication {
 
 	/**
 	 * Reload retains input, but never implicitly executes completed work.
-	 * Returns whether the session changed and therefore needs persisting.
+	 * Changes stay in memory until the next edit.
 	 */
 	restoreMasterTaskContinuations(session: ChatSession) {
 		if (!this.isCurrentSession(session)) return false

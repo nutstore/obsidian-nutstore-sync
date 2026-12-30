@@ -343,7 +343,9 @@ export async function buildAgentMessages(
 	return messages.flat()
 }
 
-export function createEmptyMasterAgent(createdAt: number): ChatAgentState {
+export function createEmptyMasterAgent(
+	createdAt: number,
+): ChatAgentState & { createdAt: number } {
 	return {
 		id: MASTER_AGENT_ID,
 		type: MASTER_AGENT_ID,

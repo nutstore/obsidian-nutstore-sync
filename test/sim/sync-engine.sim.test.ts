@@ -1,3 +1,19 @@
+import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
+import { ChatState } from '~/ai/chat/runtime/chat-state'
+import {
+	claimNextTurn,
+	completeActiveTurn,
+	enqueueUserSubmission,
+} from '~/ai/chat/runtime/master-turn-scheduler'
+import { RuntimeStates } from '~/ai/chat/runtime/runtime-state'
+import { Selection } from '~/ai/chat/runtime/selection'
+import {
+	SessionsFileBackend,
+	getChatSessionPath,
+} from '~/ai/chat/session/session-files'
+import { SessionStore } from '~/ai/chat/session/session-store'
+import type { AppUIMessage } from '~/ai/chat/types'
+import { isSessionFilePayload } from '~/migrations/versioned-types/chat-session'
 import { LocalObjectStorage } from '~/storage'
 import { migrationHost } from '@test/harness/migration-host'
 import { migrateSync } from '~/migrations/lsm/sync/migration'
@@ -428,6 +444,209 @@ describe('Sync engine deterministic simulation (DST)', () => {
 	afterEach(() => {
 		vi.restoreAllMocks()
 		obsidianRuntime.reset()
+	})
+
+	describe('Chat session sync', () => {
+		const id = 'session-chat-sync'
+		const path = getChatSessionPath(id)
+		const remotePath = REMOTE_BASE_DIR + path
+		function message(key: string, createdAt?: number): AppUIMessage {
+			return {
+				id: key,
+				role: 'user',
+				parts: [{ type: 'text', text: key }],
+				metadata: createdAt === undefined ? undefined : { createdAt },
+			}
+		}
+		function snapshot(
+			times: 'complete' | 'missingUpdate' | 'undated',
+			title = 'Original',
+			remoteEdit = false,
+		) {
+			const master = createEmptyMasterAgent(1)
+			master.timeline.push(
+				message('first', times === 'undated' ? undefined : 2),
+			)
+			if (remoteEdit) master.timeline.push(message('remote', 4))
+			const createdAt = times === 'undated' ? undefined : 1
+			return (
+				JSON.stringify({
+					title,
+					session: {
+						schemaVersion: 2,
+						id,
+						createdAt,
+						updatedAt: times === 'complete' ? (remoteEdit ? 4 : 3) : undefined,
+						subagents: { master: { ...master, createdAt } },
+					},
+				}) + '\n'
+			)
+		}
+		async function download(content: string) {
+			const world = createSyncWorld()
+			world.remote.seedFile(remotePath, content)
+			expect((await runSync(world)).completed).toBe(true)
+			expect(world.vault.readTextDirect(path)).toBe(content)
+			world.remote.clearOps()
+			world.vault.clearMutations()
+			world.clock.advance(2000)
+			const state = new ChatState()
+			const selection: Selection = new Selection(
+				() => world.settings.ai,
+				state,
+				() => {},
+				(session) => store.persistSession(session),
+			)
+			const runtimes = new RuntimeStates(state)
+			const store = new SessionStore(
+				state,
+				selection,
+				new SessionsFileBackend(world.vault.app),
+				(id) => runtimes.resetExecution(id),
+			)
+			return { world, state, store, runtimes }
+		}
+		it('leaves a downloaded conversation untouched when only scanning history', async () => {
+			const original = snapshot('missingUpdate')
+			const { world, state, store } = await download(original)
+			await store.refreshSessionIds()
+			expect(state.loadedSessions.size).toBe(0)
+			expect((await runSync(world)).completed).toBe(true)
+			expect({
+				writes: world.userMutations().filter((m) => m.path === path).length,
+				uploads: world.remote.ops.filter(
+					(op) => op.op === 'put' && op.path === remotePath,
+				).length,
+			}).toEqual({ writes: 0, uploads: 0 })
+			expect(world.vault.readTextDirect(path)).toBe(original)
+		})
+		it('accepts a remote title edit after scanning an undated conversation', async () => {
+			const { world, store } = await download(snapshot('undated'))
+			await store.refreshSessionIds()
+			world.clock.advance(2000)
+			const renamed = snapshot('undated', 'Remote title')
+			world.remote.seedFile(remotePath, renamed)
+			const result = await runSync(world)
+			expect(result).toMatchObject({
+				completed: true,
+				failedCount: 0,
+				pendingCount: 0,
+			})
+			expect(world.vault.readTextDirect(path)).toBe(renamed)
+		})
+		it('keeps both messages when continuing an active conversation after sync', async () => {
+			const { world, state, store } = await download(snapshot('complete'))
+			const stop = store.watchSessionFiles(() => {})
+			try {
+				expect((await store.loadInitialSession())?.id).toBe(id)
+				const incoming = snapshot('complete', 'Original', true)
+				world.remote.seedFile(remotePath, incoming)
+				expect((await runSync(world)).completed).toBe(true)
+				expect(world.vault.readTextDirect(path)).toBe(incoming)
+				// The file change should refresh the active chat without opening history.
+				const current = state.loadedActiveSession
+				if (!current) throw new Error('Expected the active conversation')
+				expect(current.subagents.master.timeline.map((m) => m.id)).toEqual([
+					'first',
+					'remote',
+				])
+				current.subagents.master.timeline.push(message('local', 5))
+				current.updatedAt = 5
+				world.clock.advance(2000)
+				await store.persistSession(current)
+				expect((await runSync(world)).completed).toBe(true)
+				const server: unknown = JSON.parse(
+					decoder.decode(world.remote.readBytesDirect(remotePath)),
+				)
+				if (!isSessionFilePayload(server))
+					throw new Error('Invalid remote conversation')
+				expect(
+					server.session.subagents.master.timeline.map((item) => item.id),
+				).toEqual(['first', 'remote', 'local'])
+			} finally {
+				stop()
+			}
+		})
+		it.each(['before', 'after'])(
+			'keeps a live turn intact when local edits are saved %s receiving a remote message',
+			async (saveOrder) => {
+				const { world, state, store, runtimes } = await download(
+					snapshot('missingUpdate'),
+				)
+				const stop = store.watchSessionFiles(() => {})
+				try {
+					const session = await store.loadInitialSession()
+					if (!session) throw new Error('Expected the active conversation')
+					const master = session.subagents.master
+					const runtime = runtimes.get(id)
+					runtime.draft.text = '下一条消息'
+					const turnId = enqueueUserSubmission(runtime, {
+						text: 'local',
+						userContext: [],
+					})
+					const active = claimNextTurn(runtime)
+					if (!active) throw new Error('Expected an active turn')
+					const { signal } = active.abortController
+					master.timeline.push(message('local', 5))
+					session.updatedAt = 5
+					if (saveOrder === 'before') await store.persistSession(session)
+					world.remote.seedFile(
+						remotePath,
+						snapshot('missingUpdate', 'Remote title', true),
+					)
+					expect(await runSync(world)).toMatchObject({
+						completed: true,
+						pendingCount: 0,
+						failedCount: 0,
+					})
+					await store.refreshSessionIds()
+					expect(state.loadedActiveSession).toBe(session)
+					if (saveOrder === 'after') await store.persistSession(session)
+					const reply: AppUIMessage = {
+						...message('reply', 6),
+						role: 'assistant',
+					}
+					master.timeline.push(reply)
+					session.updatedAt = 6
+					await store.persistSession(session)
+					reply.parts = [{ type: 'text', text: '完整回复' }]
+					await store.persistSession(session)
+					expect(state.loadedActiveSession?.subagents.master).toBe(master)
+					expect(runtimes.get(id).scheduler.active).toBe(active)
+					expect(signal.aborted).toBe(false)
+					expect(completeActiveTurn(runtime, turnId, signal)).toBe(true)
+					await store.refreshActiveSession()
+					const expected = [
+						message('first', 2),
+						message('remote', 4),
+						message('local', 5),
+						reply,
+					]
+					expect(state.loadedActiveSession?.subagents.master.timeline).toEqual(
+						expected,
+					)
+					expect(state.sessionIndex.get(id)?.title).toBe('Remote title')
+					expect(runtimes.get(id).draft.text).toBe('下一条消息')
+					expect((await runSync(world)).completed).toBe(true)
+					const server: unknown = JSON.parse(
+						decoder.decode(world.remote.readBytesDirect(remotePath)),
+					)
+					if (!isSessionFilePayload(server))
+						throw new Error('Invalid remote conversation')
+					expect(server.session.subagents.master.timeline).toEqual(expected)
+					expect(server.title).toBe('Remote title')
+					world.remote.clearOps()
+					expect((await runSync(world)).completed).toBe(true)
+					expect(
+						world.remote.ops.filter(
+							(op) => op.op === 'put' && op.path === remotePath,
+						),
+					).toEqual([])
+				} finally {
+					stop()
+				}
+			},
+		)
 	})
 
 	it.each([

@@ -54,7 +54,7 @@ export interface ChatMcpServerOption {
 }
 
 export interface ChatTimelineMessageItem {
-	createdAt: number
+	createdAt?: number
 	message: AppUIMessage
 	displayBlocks: ChatDisplayBlock[]
 	showHeader: boolean

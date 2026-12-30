@@ -55,6 +55,13 @@ export type FragmentSession = Omit<StoredFragmentSession, 'fragments'> & {
 	fragments: ChatFragment[]
 }
 
+function lastFragmentMessageTime(fragments: ChatFragment[]) {
+	for (let i = fragments.length - 1; i >= 0; i--) {
+		const { messages } = fragments[i]
+		if (messages.length) return messages[messages.length - 1].createdAt
+	}
+}
+
 export function normalizeFragmentSession(
 	session: FragmentSession,
 ): FragmentSession {
@@ -72,7 +79,10 @@ export function normalizeFragmentSession(
 	return {
 		id: session.id,
 		createdAt: session.createdAt,
-		updatedAt: session.updatedAt || session.createdAt,
+		updatedAt:
+			session.updatedAt ||
+			lastFragmentMessageTime(fragments) ||
+			session.createdAt,
 		model: session.model ? { ...session.model } : undefined,
 		systemPrompt: session.systemPrompt,
 		disabledMcpServers: session.disabledMcpServers,
@@ -165,8 +175,10 @@ function normalizeMigratedOperation(
 	return normalizeReversibleToolOpRecord({ ...op, vaultPath: path })
 }
 
-function normalizeAgentOperations(agent: ChatAgentState): {
-	agent: ChatAgentState
+function normalizeAgentOperations<T extends ChatAgentState>(
+	agent: T,
+): {
+	agent: T
 	changed: boolean
 } {
 	let changed = false
@@ -306,8 +318,10 @@ function migrateFragmentSession(session: FragmentSession): ChatSession {
  * snapshot checkpoints. Process oldest first so nested checkpoints see the
  * context established by their already migrated predecessors.
  */
-function migrateAgentCheckpoints(agent: ChatAgentState): {
-	agent: ChatAgentState
+function migrateAgentCheckpoints<T extends ChatAgentState>(
+	agent: T,
+): {
+	agent: T
 	changed: boolean
 } {
 	let changed = false

@@ -3,6 +3,8 @@ import type {
 	SessionRuntimeState,
 } from '~/ai/chat/runtime/chat-state'
 import { createMasterTurnScheduler } from '~/ai/chat/runtime/master-turn-scheduler'
+import { getSessionSubagents } from '~/ai/chat/domain'
+import type { ChatSession } from '~/ai/chat/types'
 
 export function createSessionRuntime(): SessionRuntimeState {
 	return {
@@ -61,5 +63,20 @@ export function isSessionExecutionPending(runtime: SessionRuntimeState) {
 		runtime.worker ||
 		runtime.scheduler.active ||
 		runtime.scheduler.queued.length > 0,
+	)
+}
+
+export function isSessionBusy(
+	session: ChatSession,
+	runtime?: SessionRuntimeState,
+) {
+	return (
+		(runtime && isSessionExecutionPending(runtime)) ||
+		getSessionSubagents(session).some(
+			(agent) =>
+				agent.status === 'running' ||
+				agent.status === 'queued' ||
+				agent.status === 'waiting',
+		)
 	)
 }

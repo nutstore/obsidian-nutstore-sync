@@ -12,7 +12,7 @@ import {
 	type TaskOrigin,
 } from '~/ai/chat/runtime/master-turn-scheduler'
 import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-execution'
-import type { AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type { AppUIMessage, ChatSubagentState } from '~/ai/chat/types'
 import type { AIProviderConfig } from '~/migrations/versioned-types'
 import type { ToolCallRepeatState } from '~/ai/core/tool-call-repeat'
 import { BASH_TMP_MOUNT_POINT } from '~/ai/tools/bash/mount-points'
@@ -55,8 +55,8 @@ const makeUsage = (inputTokens: number): LanguageModelUsage => ({
 
 const makeAgent = (
 	id: string,
-	overrides: Partial<ChatAgentState> = {},
-): ChatAgentState => ({
+	overrides: Partial<ChatSubagentState> = {},
+): ChatSubagentState => ({
 	...createEmptyMasterAgent(2),
 	id,
 	type: 'subagent',

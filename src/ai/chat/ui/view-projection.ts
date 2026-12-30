@@ -1,7 +1,12 @@
-import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type {
+	ChatSession,
+	AppUIMessage,
+	ChatAgentState,
+	ChatSubagentState,
+} from '~/ai/chat/types'
 import { getMasterAgent, getSessionSubagents } from '~/ai/chat/domain'
 import type { SessionRuntimeState } from '~/ai/chat/runtime/chat-state'
-import { isSessionExecutionPending } from '~/ai/chat/runtime/runtime-state'
+import { isSessionBusy } from '~/ai/chat/runtime/runtime-state'
 import { projectTimelineMessageGroups } from '~/ai/chat/ui/display-blocks'
 import type { ChatAgentView, ChatTimelineMessageItem } from '~/ai/chat/ui/types'
 
@@ -72,7 +77,7 @@ function buildProjectedItem(
 	message: AppUIMessage,
 	operations: ChatAgentState['operations'][string] | undefined,
 	toolTimings: ChatAgentState['toolTimings'],
-	fallbackCreatedAt: number,
+	fallbackCreatedAt: ChatSession['createdAt'],
 ): ChatTimelineMessageItem | undefined {
 	const snapshotMessage = snapshotViewValue(message)
 	const timings: ChatAgentState['toolTimings'] = {}
@@ -88,7 +93,8 @@ function buildProjectedItem(
 	)[0]
 	if (!projected) return undefined
 	return {
-		createdAt: projected.message.metadata?.createdAt ?? fallbackCreatedAt,
+		createdAt:
+			projected.message.metadata?.createdAt ?? fallbackCreatedAt ?? undefined,
 		message: projected.message,
 		displayBlocks: projected.blocks,
 		showHeader: true,
@@ -158,7 +164,7 @@ export class ChatViewProjector {
 
 	private projectAgent(
 		agent: ChatAgentState,
-		fallbackCreatedAt: number,
+		fallbackCreatedAt: ChatSession['createdAt'],
 	): AgentProjection {
 		const previous = this.agents.get(agent)
 		const messages = new Map<string, ProjectedMessage>()
@@ -215,7 +221,7 @@ export class ChatViewProjector {
 	}
 
 	private buildAgentView(
-		agent: ChatAgentState,
+		agent: ChatSubagentState,
 		projection: AgentProjection,
 	): ChatAgentView | undefined {
 		const fingerprint = [
@@ -256,17 +262,6 @@ export function collectOtherBusySessionIds(
 ) {
 	return Array.from(loadedSessions.values())
 		.filter((session) => session.id !== activeSessionId)
-		.filter((session) => {
-			const runtime = getRuntime(session.id)
-			return (
-				isSessionExecutionPending(runtime) ||
-				getSessionSubagents(session).some(
-					(agent) =>
-						agent.status === 'running' ||
-						agent.status === 'queued' ||
-						agent.status === 'waiting',
-				)
-			)
-		})
+		.filter((session) => isSessionBusy(session, getRuntime(session.id)))
 		.map((session) => session.id)
 }

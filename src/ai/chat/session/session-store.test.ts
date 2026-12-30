@@ -9,7 +9,11 @@ import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
 import { SessionsFileBackend, getChatSessionPath } from './session-files'
 import { UnsupportedChatSchemaVersionError } from './session-schema'
 import { encodeChatSessionForStorage } from './session-persistence'
-import { SessionStore, SessionUnavailableError } from './session-store'
+import {
+	normalizeSession,
+	SessionStore,
+	SessionUnavailableError,
+} from './session-store'
 
 vi.mock('~/i18n', () => ({ default: { t: (key: string) => key } }))
 
@@ -18,25 +22,6 @@ afterEach(() => {
 })
 
 describe('session loading failures', () => {
-	it('checks the model selection for a current session', () => {
-		const sanitizeSessionSelection = vi.fn(() => true)
-		const store = new SessionStore(
-			new ChatState(),
-			{ sanitizeSessionSelection } as unknown as Selection,
-			{} as SessionsFileBackend,
-		)
-		const result = store.rehydrateSession({
-			id: 'current-当前对话-🌿',
-			createdAt: 1,
-			updatedAt: 1,
-			model: { providerId: 'missing-失效-🌿', modelId: 'model-模型-🌿' },
-			schemaVersion: 2,
-			subagents: { master: createEmptyMasterAgent(1) },
-		})
-		expect(result.changed).toBe(true)
-		expect(sanitizeSessionSelection).toHaveBeenCalledWith(result.session)
-	})
-
 	it('preserves prototype-named agent, operation and timing ids during normalization', () => {
 		const master = createEmptyMasterAgent(1)
 		master.subagents = Object.fromEntries([
@@ -57,12 +42,7 @@ describe('session loading failures', () => {
 			updatedAt: 1,
 			subagents: { master },
 		}
-		const store = new SessionStore(
-			new ChatState(),
-			{} as Selection,
-			{} as SessionsFileBackend,
-		)
-		const normalized = store.normalizeSession(session).session.subagents.master
+		const normalized = normalizeSession(session).subagents.master
 		for (const map of [
 			normalized.subagents,
 			normalized.operations,

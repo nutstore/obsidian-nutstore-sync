@@ -4,7 +4,11 @@ import type {
 	ChatSessionFilePayload,
 	PersistedChatSession,
 } from '~/migrations/versioned-types'
-import type { ChatSession, AppUIMessage, ChatAgentState } from '~/ai/chat/types'
+import type {
+	ChatSession,
+	AppUIMessage,
+	ChatSubagentState,
+} from '~/ai/chat/types'
 import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
 import { migrateChatSession } from '~/migrations/lsm/chat/session'
 import { canvasMergeEngine } from './canvas-merge'
@@ -40,8 +44,8 @@ function makeMessage(
 
 function makeAgent(
 	id = 'master',
-	overrides: Partial<ChatAgentState> = {},
-): ChatAgentState {
+	overrides: Partial<ChatSubagentState> = {},
+): ChatSubagentState {
 	return {
 		id,
 		type: id === 'master' ? 'master' : 'subagent',
@@ -194,6 +198,97 @@ describe('merge router & pure path matchers', () => {
 
 describe('chat session merge engine', () => {
 	const sessionPath = '.agents/nutstore-sync/sessions/session-1.json'
+
+	it.each(['local', 'remote'])(
+		'uses the last %s message time to resolve conflicting titles',
+		(side) => {
+			const older = makeSessionPayload(
+				{
+					subagents: {
+						master: makeAgent('master', {
+							timeline: [makeMessage('u1', 'user', 'Earlier', 150)],
+						}),
+					},
+				},
+				'Older title',
+			)
+			const incomplete = compact({
+				...older,
+				session: { ...older.session, updatedAt: undefined },
+			})
+			const newer = compact(
+				makeSessionPayload({ updatedAt: 200 }, 'Newer title'),
+			)
+			const result = resolveAutoMerge({
+				filePath: sessionPath,
+				hasBase: true,
+				baseContentText: compact(makeSessionPayload({}, 'Original')),
+				localContentText: side === 'local' ? incomplete : newer,
+				remoteContentText: side === 'remote' ? incomplete : newer,
+			})
+			expect(result.success).toBe(true)
+			expect(JSON.parse(result.mergedText!)).toMatchObject({
+				title: 'Newer title',
+				session: {
+					updatedAt: 200,
+					subagents: { master: { timeline: [{ id: 'u1' }] } },
+				},
+			})
+		},
+	)
+
+	it('preserves the exact bytes of the only readable side, even with missing times', () => {
+		const remoteContentText = pretty(
+			makeSessionPayload({ createdAt: 101, updatedAt: undefined }),
+		)
+		expect(
+			resolveAutoMerge({
+				filePath: sessionPath,
+				hasBase: false,
+				baseContentText: '',
+				localContentText: '{',
+				remoteContentText,
+			}),
+		).toMatchObject({ success: true, mergedText: remoteContentText })
+	})
+
+	it('uses only recorded times when merging undated sessions', () => {
+		const master = { ...makeAgent(), createdAt: undefined }
+		const undated = makeSessionPayload({
+			createdAt: undefined,
+			updatedAt: undefined,
+			subagents: { master },
+		})
+		const merge = (remote: ChatSessionFilePayload) =>
+			resolveAutoMerge({
+				filePath: sessionPath,
+				hasBase: false,
+				baseContentText: '',
+				localContentText: compact(undated),
+				remoteContentText: pretty(remote),
+			})
+		expect(merge(undated)).toMatchObject({
+			success: true,
+			mergedText: pretty(undated),
+		})
+		const dated = makeSessionPayload({ createdAt: 0, updatedAt: 200 })
+		expect(merge(dated)).toMatchObject({
+			success: true,
+			mergedText: pretty(dated),
+		})
+		const partial = {
+			session: { ...undated.session, updatedAt: null },
+			title: 'Remote',
+		}
+		expect(merge(partial)).toMatchObject({
+			success: true,
+			mergedText: pretty(partial),
+		})
+		expect(merge(makeSessionPayload({ id: 'wrong' }))).toMatchObject({
+			success: false,
+			conflictReason: 'unsupported-schema',
+		})
+	})
 
 	it('merges compact single-line JSON under Diff3 without conflict markers', () => {
 		const m1 = makeMessage('u1', 'user', 'Hello', 100)

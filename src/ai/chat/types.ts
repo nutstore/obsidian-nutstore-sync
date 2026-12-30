@@ -18,7 +18,6 @@ import type {
 	ReversibleToolOp,
 	PersistedAgent,
 	PersistedChatSession,
-	ChatMetaSessionInfo,
 	SelectedTextContextItem,
 } from '~/migrations/versioned-types'
 type ChatDataParts = {
@@ -102,12 +101,21 @@ export interface ChatAgentState extends Omit<
 	timeline: AppUIMessage[]
 	pendingInputs: AppUIMessage[]
 	operations: Record<string, ReversibleToolOp[]>
-	subagents: Record<string, ChatAgentState>
+	subagents: Record<string, ChatSubagentState>
+}
+export interface ChatSubagentState extends ChatAgentState {
+	createdAt: number
 }
 export type ChatSession = Omit<PersistedChatSession, 'subagents'> & {
 	subagents: { master: ChatAgentState }
 }
-export type ChatSessionIndexItem = ChatMetaSessionInfo & { id: string }
+export type ChatSessionIndexItem = Pick<
+	ChatSession,
+	'id' | 'createdAt' | 'appId'
+> & {
+	title: string
+	updatedAt: number | null
+}
 export type NewSelectedTextContextItem = Omit<SelectedTextContextItem, 'hash'>
 export interface AppToolMetadata {
 	reversibleOps?: ReversibleToolOp[]

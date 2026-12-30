@@ -6,15 +6,14 @@ import type {
 	ChatSessionIndexItem,
 	ChatAgentState,
 } from '~/ai/chat/types'
-import type {
-	ChatSessionFilePayload,
-	ReversibleToolOp,
-} from '~/migrations/versioned-types'
+import type { PersistedChatSession } from '~/migrations/versioned-types'
 
 import { deriveTitle } from '~/ai/chat/messages/message-utils'
 import type { ChatState } from '~/ai/chat/runtime/chat-state'
+import { isSessionBusy } from '~/ai/chat/runtime/runtime-state'
 import type { Selection } from '~/ai/chat/runtime/selection'
 import {
+	getChatSessionPath,
 	SessionFileCorruptError,
 	SessionsFileBackend,
 } from '~/ai/chat/session/session-files'
@@ -23,7 +22,11 @@ import {
 	decodeChatSessionFromStorage,
 	encodeChatSessionForStorage,
 } from '~/ai/chat/session/session-persistence'
-import { UnsupportedChatSchemaVersionError } from '~/ai/chat/session/session-schema'
+import {
+	getSessionActivityTime,
+	UnsupportedChatSchemaVersionError,
+} from '~/ai/chat/session/session-schema'
+import { invalidateSessionTime, readSessionTimes } from './session-times'
 import { normalizeReversibleToolOpRecord } from '~/ai/chat/messages/reversible-op-utils'
 import { MASTER_AGENT_ID } from '~/ai/chat/agents/registry'
 import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-execution'
@@ -39,18 +42,58 @@ export class SessionUnavailableError extends Error {
 	}
 }
 
+// The schema has already checked every persisted agent. Only runtime status
+// and vault-specific operation paths need normalization after decoding.
+export function normalizeSession(session: ChatSession): ChatSession {
+	function normalizeAgent<T extends ChatAgentState>(agent: T): T {
+		return {
+			...agent,
+			type:
+				agent.type ||
+				(agent.id === MASTER_AGENT_ID ? MASTER_AGENT_ID : 'subagent'),
+			operations: Object.fromEntries(
+				Object.entries(agent.operations).map(([messageId, operations]) => [
+					messageId,
+					operations.flatMap((op) => normalizeReversibleToolOpRecord(op) ?? []),
+				]),
+			),
+			subagents: Object.fromEntries(
+				Object.entries(agent.subagents).map(([id, child]) => [
+					id,
+					normalizeAgent(child),
+				]),
+			),
+		}
+	}
+	const master = normalizeAgent(session.subagents.master)
+	master.status = 'idle'
+	return { ...session, subagents: { ...session.subagents, master } }
+}
+
 export class SessionStore {
-	private static readonly noopReset = () => {}
-	private persistQueues = new Map<string, Promise<void>>()
+	private static readonly noopLoaded = () => {}
+	private readonly persistQueues = new Map<string, Promise<void>>()
+	// Only a successful load or save establishes a clean baseline. A later
+	// external change can invalidate it even if the two timestamps are equal.
+	private readonly saved = new WeakMap<
+		ChatSession,
+		{
+			content: string
+			updatedAt: number | null
+			status: 'current' | 'stale' | 'read-failed' | 'write-failed'
+		}
+	>()
+	private readonly sessionReads = new Map<string, Promise<ChatSession>>()
 	private readonly metadataReads = new Map<
 		string,
 		Promise<ChatSessionIndexItem>
 	>()
 	private readonly unavailableMetadata = new Set<string>()
+	private sessionTimes = new Map<string, number | null | undefined>()
 	private readonly state: ChatState
 	private readonly selection: Selection
 	private readonly backend: SessionsFileBackend
-	private readonly resetSessionExecution: (
+	private readonly onSessionLoaded: (
 		sessionId: string,
 		session: ChatSession,
 	) => void
@@ -59,26 +102,100 @@ export class SessionStore {
 		state: ChatState,
 		selection: Selection,
 		backend: SessionsFileBackend,
-		resetSessionExecution: (
+		onSessionLoaded: (
 			sessionId: string,
 			session: ChatSession,
-		) => void = SessionStore.noopReset,
+		) => void = SessionStore.noopLoaded,
 	) {
 		this.state = state
 		this.selection = selection
 		this.backend = backend
-		this.resetSessionExecution = resetSessionExecution
+		this.onSessionLoaded = onSessionLoaded
 	}
 
 	async refreshSessionIds(signal?: AbortSignal) {
+		// A save completed during the scan takes precedence over its earlier stat.
+		const before = new Map(
+			[...this.state.loadedSessions.values()].map((session) => [
+				session,
+				this.saved.get(session),
+			]),
+		)
 		const listed = await this.backend.listSessionIds(signal)
 		throwIfAborted(signal)
-		const ids = new Set([...listed, ...this.state.loadedSessions.keys()])
-		this.state.sessionIds = [...ids]
-			.filter((id) => !this.state.deletedSessionIds.has(id))
-			.map((id) => ({ id, time: sessionIdTime(id) }))
-			.sort((a, b) => b.time - a.time || b.id.localeCompare(a.id))
-			.map(({ id }) => id)
+		const times = await readSessionTimes(this.backend, listed, signal)
+		throwIfAborted(signal)
+
+		for (const session of this.state.loadedSessions.values()) {
+			const { id } = session
+			const saved = this.saved.get(session)
+			if (
+				!saved ||
+				saved !== before.get(session) ||
+				this.hasLocalWork(session)
+			) {
+				times.set(id, getSessionActivityTime(session))
+				continue
+			}
+			if (times.has(id) && times.get(id) === undefined) {
+				// A transient read failure must not discard a readable conversation.
+				times.set(id, getSessionActivityTime(session))
+				continue
+			}
+			if (saved.status === 'current' && times.get(id) === saved.updatedAt)
+				continue
+			saved.status = 'stale'
+			if (id !== this.state.activeSessionId) {
+				this.state.loadedSessions.delete(id)
+				this.removeHistoryItem(id)
+			} else if (!times.has(id)) {
+				times.set(id, getSessionActivityTime(session))
+			}
+		}
+		for (const id of this.state.deletedSessionIds) times.delete(id)
+		this.sessionTimes = times
+		this.sortSessions()
+		await this.refreshActiveSession()
+	}
+
+	private hasLocalWork(session: ChatSession) {
+		const saved = this.saved.get(session)
+		return (
+			!saved ||
+			saved.status === 'write-failed' ||
+			this.persistQueues.has(session.id) ||
+			saved.updatedAt !== getSessionActivityTime(session) ||
+			isSessionBusy(session, this.state.runtimeBySessionId.get(session.id))
+		)
+	}
+
+	private sortSessions() {
+		this.state.sessionIds = [...this.sessionTimes.keys()].sort(
+			(a, b) =>
+				(this.sessionTimes.get(b) ?? -Infinity) -
+					(this.sessionTimes.get(a) ?? -Infinity) || b.localeCompare(a),
+		)
+	}
+
+	private updateHistoryItems(items: ChatSessionIndexItem[]) {
+		const next = new Map(this.state.sessionIndex)
+		let reorder = false
+		for (const item of items) {
+			const { id, updatedAt } = item
+			next.set(id, item)
+			const previous = this.sessionTimes.get(id)
+			if (previous === updatedAt) continue
+			this.sessionTimes.set(id, updatedAt)
+			// Most writes are further edits to the conversation already at the top.
+			if (
+				this.state.sessionIds[0] !== id ||
+				previous === undefined ||
+				(updatedAt ?? -Infinity) < (previous ?? -Infinity)
+			)
+				reorder = true
+		}
+		this.state.sessionIndex = next
+		if (reorder) this.sortSessions()
 	}
 
 	async loadInitialSession(signal?: AbortSignal) {
@@ -133,13 +250,12 @@ export class SessionStore {
 			const added = entries.filter(
 				({ id }) =>
 					this.metadataReads.get(id) === reads.get(id) &&
+					this.sessionTimes.has(id) &&
 					!this.state.deletedSessionIds.has(id) &&
 					!this.state.sessionIndex.has(id),
 			)
 			if (!added.length) return false
-			const next = new Map(this.state.sessionIndex)
-			for (const item of added) next.set(item.id, item)
-			this.state.sessionIndex = next
+			this.updateHistoryItems(added)
 			return true
 		} finally {
 			for (const [id, read] of reads)
@@ -151,7 +267,52 @@ export class SessionStore {
 		this.unavailableMetadata.clear()
 	}
 
+	watchSessionFiles(onChange: (metadataChanged: boolean) => void) {
+		return this.backend.onExternalChange((id) => {
+			if (this.state.deletedSessionIds.has(id)) return
+			onChange(this.invalidateHistoryItem(id))
+			if (id === this.state.activeSessionId) void this.refreshActiveSession()
+		})
+	}
+
+	// An active turn owns references to its agents, messages and scheduler.
+	// Reload only at a quiet boundary, keeping the old copy if the read fails.
+	async refreshActiveSession() {
+		const active = this.state.loadedActiveSession
+		if (!active || this.state.deletedSessionIds.has(active.id)) return
+		const saved = this.saved.get(active)
+		if (saved?.status !== 'stale' || this.hasLocalWork(active)) return
+		try {
+			await this.loadSessionByIdUnchecked(active.id, false)
+		} catch (error) {
+			// A notification is also sent for every draft edit. Retry a failed
+			// read on explicit access, a history scan or the next file change.
+			if (saved !== this.saved.get(active) || saved.status !== 'stale') return
+			saved.status = 'read-failed'
+			if (!isAbortError(error))
+				logger.warn('Could not refresh active chat session', error)
+		}
+	}
+
 	invalidateHistoryItem(id: string) {
+		invalidateSessionTime(this.backend, id)
+		this.sessionReads.delete(id)
+		const loaded = this.state.loadedSessions.get(id)
+		if (loaded && !this.state.deletedSessionIds.has(id)) {
+			const saved = this.saved.get(loaded)
+			if (saved)
+				this.saved.set(loaded, {
+					...saved,
+					status: saved.status === 'write-failed' ? 'write-failed' : 'stale',
+				})
+			if (id === this.state.activeSessionId || this.hasLocalWork(loaded))
+				return false
+			this.state.loadedSessions.delete(id)
+		}
+		return this.removeHistoryItem(id)
+	}
+
+	private removeHistoryItem(id: string) {
 		const pending = this.metadataReads.delete(id)
 		const unavailable = this.unavailableMetadata.delete(id)
 		if (!this.state.sessionIndex.has(id)) {
@@ -166,128 +327,116 @@ export class SessionStore {
 	}
 
 	private async readHistoryItem(id: string): Promise<ChatSessionIndexItem> {
-		const { title, session } = await this.backend.readSessionEnvelope(id)
-		if (
-			!('id' in session) ||
-			session.id !== id ||
-			!('createdAt' in session) ||
-			typeof session.createdAt !== 'number' ||
-			!Number.isFinite(session.createdAt) ||
-			!('updatedAt' in session) ||
-			typeof session.updatedAt !== 'number' ||
-			!Number.isFinite(session.updatedAt)
-		)
-			throw new Error(`Invalid chat session metadata: ${id}`)
-		return {
-			id,
-			title: title || i18n.t('chatbox.newChat'),
-			createdAt: session.createdAt,
-			updatedAt: session.updatedAt,
-			appId:
-				'appId' in session && typeof session.appId === 'string'
-					? session.appId
-					: undefined,
-		}
+		const item = await this.backend.readSessionMetadata(id)
+		return { ...item, title: item.title || i18n.t('chatbox.newChat') }
 	}
 
 	async loadSessionById(sessionId: string) {
 		return this.loadSessionByIdUnchecked(sessionId)
 	}
 
-	private async loadSessionByIdUnchecked(sessionId: string, report = true) {
+	private async loadSessionByIdUnchecked(
+		sessionId: string,
+		report = true,
+	): Promise<ChatSession> {
 		const cached = this.state.loadedSessions.get(sessionId)
-		if (cached) {
+		if (
+			cached &&
+			(this.saved.get(cached)?.status === 'current' ||
+				this.hasLocalWork(cached))
+		)
 			return cached
-		}
-
-		let payload: ChatSessionFilePayload | undefined
+		const pending = this.sessionReads.get(sessionId)
+		if (pending) return pending
+		const read: Promise<ChatSession> = this.readSession(
+			sessionId,
+			report,
+			() => this.sessionReads.get(sessionId) === read,
+		)
+		this.sessionReads.set(sessionId, read)
 		try {
-			payload = await this.backend.readSessionFile(sessionId)
+			return await read
+		} finally {
+			if (this.sessionReads.get(sessionId) === read)
+				this.sessionReads.delete(sessionId)
+		}
+	}
+
+	private decodeSession(stored: PersistedChatSession) {
+		try {
+			const session = normalizeSession(decodeChatSessionFromStorage(stored))
+			this.selection.sanitizeSessionSelection(session)
+			normalizeRehydratedExecution(session)
+			return session
+		} catch (error) {
+			if (
+				isAbortError(error) ||
+				error instanceof UnsupportedChatSchemaVersionError
+			)
+				throw error
+			throw new SessionFileCorruptError(getChatSessionPath(stored.id), {
+				cause: error,
+			})
+		}
+	}
+
+	private async readSession(
+		sessionId: string,
+		report: boolean,
+		isCurrent: () => boolean,
+	): Promise<ChatSession> {
+		const previous = this.state.loadedSessions.get(sessionId)
+		const baseline = previous && this.saved.get(previous)
+		let session: ChatSession
+		let content: string
+		let embeddedTitle: string | undefined
+		try {
+			const file = await this.backend.readSessionSnapshot(sessionId)
+			content = file.content
+			embeddedTitle = file.payload.title
+			session = this.decodeSession(file.payload.session)
 		} catch (error) {
 			if (isAbortError(error)) throw error
-			if (error instanceof UnsupportedChatSchemaVersionError) {
-				if (report)
-					new Notice(
-						i18n.t('chatbox.errors.unsupportedSessionSchemaVersion', {
-							path: sessionId,
-						}),
-						10000,
-					)
-				throw new SessionUnavailableError(sessionId, {
-					cause: error,
-				})
-			}
-			if (error instanceof SessionFileCorruptError) {
-				if (report)
-					new Notice(
-						i18n.t('chatbox.errors.corruptSessionFile', {
-							path: error.filePath,
-						}),
-						10000,
-					)
-				throw new SessionUnavailableError(sessionId, {
-					cause: error,
-				})
-			}
-			payload = undefined
-		}
-
-		let stored: ChatSession | undefined
-		let embeddedTitle: string | undefined
-		if (payload) {
-			try {
-				stored = decodeChatSessionFromStorage(payload.session)
-			} catch (error) {
-				if (report)
-					new Notice(
-						i18n.t('chatbox.errors.corruptSessionFile', {
-							path: sessionId,
-						}),
-						10000,
-					)
-				throw new SessionUnavailableError(sessionId, { cause: error })
-			}
-			embeddedTitle = payload.title
-		}
-		if (!stored) {
-			throw new SessionUnavailableError(sessionId)
-		}
-
-		let rehydrated: ReturnType<SessionStore['rehydrateSession']>
-		try {
-			// Normalization validates persisted history too. Report its failures
-			// through the same boundary as decoding failures.
-			rehydrated = this.rehydrateSession(stored)
-		} catch (error) {
-			if (report)
+			if (report && error instanceof UnsupportedChatSchemaVersionError) {
 				new Notice(
-					i18n.t(
-						error instanceof UnsupportedChatSchemaVersionError
-							? 'chatbox.errors.unsupportedSessionSchemaVersion'
-							: 'chatbox.errors.corruptSessionFile',
-						{
-							path: sessionId,
-						},
-					),
+					i18n.t('chatbox.errors.unsupportedSessionSchemaVersion', {
+						path: sessionId,
+					}),
 					10000,
 				)
+			} else if (report && error instanceof SessionFileCorruptError) {
+				new Notice(
+					i18n.t('chatbox.errors.corruptSessionFile', {
+						path: error.filePath,
+					}),
+					10000,
+				)
+			}
 			throw new SessionUnavailableError(sessionId, { cause: error })
 		}
-		const { session, changed } = rehydrated
-		this.resetSessionExecution(sessionId, session)
+		if (this.state.deletedSessionIds.has(sessionId))
+			throw new SessionUnavailableError(sessionId)
+		if (!isCurrent()) return this.loadSessionByIdUnchecked(sessionId, report)
+		// A new turn or save may have started while reading the synced file.
+		if (
+			previous &&
+			(this.hasLocalWork(previous) || baseline !== this.saved.get(previous))
+		)
+			return previous
 		this.state.loadedSessions.set(sessionId, session)
+		this.saved.set(session, {
+			content,
+			updatedAt: getSessionActivityTime(session),
+			status: 'current',
+		})
 
-		const existing = this.state.sessionIndex.get(sessionId)
-		const freshTitle =
+		const title =
 			embeddedTitle && embeddedTitle !== i18n.t('chatbox.newChat')
 				? embeddedTitle
-				: existing?.title && existing.title !== i18n.t('chatbox.newChat')
-					? existing.title
-					: deriveTitle(session)
-		this.upsertSessionIndexItem(session, freshTitle)
+				: deriveTitle(session)
+		this.upsertSessionIndexItem(session, title)
+		this.onSessionLoaded(sessionId, session)
 
-		if (changed || (!embeddedTitle && freshTitle !== i18n.t('chatbox.newChat')))
-			await this.persistSession(session)
 		return session
 	}
 
@@ -300,6 +449,12 @@ export class SessionStore {
 			return
 		}
 		const sessionId = session.id
+		const activity = getSessionActivityTime(session)
+		if (
+			this.state.sessionIndex.get(sessionId)?.updatedAt !== activity ||
+			this.sessionTimes.get(sessionId) !== activity
+		)
+			this.upsertSessionIndexItem(session)
 		const previous = this.persistQueues.get(sessionId) ?? Promise.resolve()
 		const title = this.getIndexedTitle(session)
 		const write = previous
@@ -308,29 +463,49 @@ export class SessionStore {
 				if (this.state.deletedSessionIds.has(sessionId) || !isCurrent()) return
 				const snapshot = await encodeChatSessionForStorage(session)
 				if (this.state.deletedSessionIds.has(sessionId) || !isCurrent()) return
-				await this.backend.writeSessionFile(sessionId, {
-					session: snapshot,
-					title,
+				const baseline = this.saved.get(session)
+				const result = await this.backend.writeSessionFile(
+					sessionId,
+					{
+						session: snapshot,
+						title,
+					},
+					baseline?.content,
+				)
+				// Until the worker releases this session, later saves are edits to
+				// the local branch. A remote-only message is not a local deletion.
+				this.saved.set(session, {
+					content: result.local,
+					updatedAt: getSessionActivityTime(snapshot),
+					status:
+						result.merged || baseline !== this.saved.get(session)
+							? 'stale'
+							: 'current',
 				})
 			})
 		this.persistQueues.set(sessionId, write)
-		void write
-			.finally(() => {
-				if (this.persistQueues.get(sessionId) === write) {
-					this.persistQueues.delete(sessionId)
-				}
-			})
-			.catch((error) => {
-				if (!isAbortError(error))
-					logger.error('Failed to persist chat session', error)
-			})
-		await write
+		try {
+			await write
+		} catch (error) {
+			const saved = this.saved.get(session)
+			if (saved) saved.status = 'write-failed'
+			if (!isAbortError(error))
+				logger.error('Failed to persist chat session', error)
+			throw error
+		} finally {
+			if (this.persistQueues.get(sessionId) === write) {
+				this.persistQueues.delete(sessionId)
+				if (this.state.loadedActiveSession === session)
+					await this.refreshActiveSession()
+			}
+		}
 	}
 
 	async deleteSession(sessionId: string) {
 		this.state.deletedSessionIds.add(sessionId)
 		await this.persistQueues.get(sessionId)?.catch(() => undefined)
 		await this.backend.deleteSessionFile(sessionId)
+		this.sessionTimes.delete(sessionId)
 		this.state.sessionIds = this.state.sessionIds.filter(
 			(id) => id !== sessionId,
 		)
@@ -345,180 +520,22 @@ export class SessionStore {
 		return undefined
 	}
 
-	rehydrateSession(session: ChatSession) {
-		const { session: rehydrated, changed: opsRewritten } =
-			this.normalizeSession(session)
-		const selectionChanged = this.selection.sanitizeSessionSelection(rehydrated)
-		let changed = selectionChanged || opsRewritten
-
-		changed = normalizeRehydratedExecution(rehydrated) || changed
-
-		return {
-			session: rehydrated,
-			changed,
-		}
-	}
-
-	normalizeSession(session: ChatSession): {
-		session: ChatSession
-		changed: boolean
-	} {
-		let changed = false
-		const normalizeMessage = (message: ChatAgentState['timeline'][number]) => ({
-			...message,
-			metadata: message.metadata
-				? {
-						...message.metadata,
-						llm: message.metadata.llm ? { ...message.metadata.llm } : undefined,
-					}
-				: { createdAt: session.createdAt },
-			parts: [...message.parts],
-		})
-		const normalizeAgent = (agent: ChatAgentState): ChatAgentState => {
-			const normalizeTimestamp = (value: unknown) =>
-				typeof value === 'number' && Number.isFinite(value) ? value : undefined
-			const subagents = Object.fromEntries(
-				Object.entries(agent.subagents ?? {}).map(([id, child]) => [
-					id,
-					normalizeAgent(child),
-				]),
-			)
-			const normalizeOperations = (operations: ReversibleToolOp[]) => {
-				const normalized: ReversibleToolOp[] = []
-				for (const operation of operations) {
-					const canonical = normalizeReversibleToolOpRecord(operation)
-					if (!canonical) {
-						changed = true
-						continue
-					}
-					if (canonical.vaultPath !== operation.vaultPath) {
-						changed = true
-					}
-					normalized.push(canonical)
-				}
-				return normalized
-			}
-			const storedPendingInputs = Array.isArray(agent.pendingInputs)
-				? agent.pendingInputs
-				: []
-			const pendingInputs = storedPendingInputs.map(normalizeMessage)
-			const timeline = Array.isArray(agent.timeline)
-				? agent.timeline.map(normalizeMessage)
-				: []
-			const model =
-				agent.model &&
-				typeof agent.model.providerId === 'string' &&
-				typeof agent.model.modelId === 'string'
-					? {
-							providerId: agent.model.providerId,
-							modelId: agent.model.modelId,
-						}
-					: undefined
-			if (agent.model !== undefined && !model) changed = true
-			return {
-				id: agent.id,
-				type:
-					agent.type ||
-					(agent.id === MASTER_AGENT_ID ? MASTER_AGENT_ID : 'subagent'),
-				model,
-				status: agent.id === MASTER_AGENT_ID ? 'idle' : agent.status,
-				createdAt: agent.createdAt || session.createdAt,
-				startedAt: normalizeTimestamp(agent.startedAt),
-				finishedAt: normalizeTimestamp(agent.finishedAt),
-				resultPath:
-					typeof agent.resultPath === 'string' ? agent.resultPath : undefined,
-				executionId: agent.executionId,
-				executions: agent.executions,
-				timeline,
-				pendingInputs,
-				operations: Object.fromEntries(
-					Object.entries(agent.operations ?? {}).map(
-						([messageId, operations]) => [
-							messageId,
-							normalizeOperations(operations ?? []),
-						],
-					),
-				),
-				toolTimings: Object.fromEntries(
-					Object.entries(agent.toolTimings ?? {}).flatMap(
-						([toolCallId, timing]) => {
-							const startedAt = normalizeTimestamp(timing?.startedAt)
-							if (startedAt === undefined) return []
-							const finishedAt = normalizeTimestamp(timing.finishedAt)
-							return [
-								[
-									toolCallId,
-									{
-										startedAt,
-										...(finishedAt === undefined ? {} : { finishedAt }),
-									},
-								],
-							]
-						},
-					),
-				),
-				readVaultPaths: Array.isArray(agent.readVaultPaths)
-					? agent.readVaultPaths.filter((path) => typeof path === 'string')
-					: undefined,
-				subagents,
-			}
-		}
-		const master = normalizeAgent(session.subagents.master)
-		return {
-			session: {
-				schemaVersion: 2,
+	upsertSessionIndexItem(session: ChatSession, title?: string) {
+		const loaded = this.state.loadedSessions.get(session.id)
+		if (
+			this.state.deletedSessionIds.has(session.id) ||
+			(loaded && loaded !== session)
+		)
+			return
+		const existingTitle = this.state.sessionIndex.get(session.id)?.title
+		this.updateHistoryItems([
+			{
 				id: session.id,
+				title: title ?? existingTitle ?? i18n.t('chatbox.newChat'),
 				createdAt: session.createdAt,
-				updatedAt: session.updatedAt || session.createdAt,
-				model: session.model ? { ...session.model } : undefined,
-				systemPrompt: session.systemPrompt,
-				disabledMcpServers: Array.isArray(session.disabledMcpServers)
-					? session.disabledMcpServers.filter(
-							(name): name is string => typeof name === 'string',
-						)
-					: undefined,
-				subagents: { master },
+				updatedAt: getSessionActivityTime(session),
 				appId: session.appId,
 			},
-			changed,
-		}
+		])
 	}
-
-	upsertSessionIndexItem(
-		session: ChatSession,
-		title?: string,
-		prepend = false,
-	) {
-		if (this.state.deletedSessionIds.has(session.id)) {
-			return
-		}
-		const existingTitle = this.state.sessionIndex.get(session.id)?.title
-		const item: ChatSessionIndexItem = {
-			id: session.id,
-			title: title ?? existingTitle ?? i18n.t('chatbox.newChat'),
-			createdAt: session.createdAt,
-			updatedAt: session.updatedAt,
-			appId: session.appId,
-		}
-		this.state.sessionIndex = new Map(this.state.sessionIndex).set(
-			session.id,
-			item,
-		)
-		if (prepend) {
-			this.state.sessionIds = [
-				session.id,
-				...this.state.sessionIds.filter((id) => id !== session.id),
-			]
-		} else if (!this.state.sessionIds.includes(session.id)) {
-			this.state.sessionIds = [...this.state.sessionIds, session.id]
-		}
-	}
-}
-
-const uuidV7Session =
-	/^(?:session-)?([0-9a-f]{8})-([0-9a-f]{4})-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
-
-function sessionIdTime(id: string) {
-	const match = uuidV7Session.exec(id)
-	return match ? Number.parseInt(match[1] + match[2], 16) : 0
 }
