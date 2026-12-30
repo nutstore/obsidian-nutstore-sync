@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { ChatSession, ChatAgentState } from '~/ai/chat/types'
+import type { ChatSession, ChatSubagentState } from '~/ai/chat/types'
 import {
 	createEmptyMasterAgent,
 	uiMessagesToModelMessages,
@@ -293,7 +293,7 @@ describe('ChatViewProjector cache', () => {
 
 	it('reuses subagent views until their status changes', () => {
 		const master = createEmptyMasterAgent(1)
-		const child: ChatAgentState = {
+		const child: ChatSubagentState = {
 			...createEmptyMasterAgent(2),
 			id: 'child',
 			type: 'subagent',

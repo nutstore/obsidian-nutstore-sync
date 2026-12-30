@@ -10,7 +10,8 @@ function formatTimeFallback(timestamp: number) {
 	return `${pad(date.getMonth() + 1)}/${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
 }
 
-export function formatTime(timestamp: number) {
+export function formatTime(timestamp: number | null | undefined) {
+	if (timestamp == null) return ''
 	try {
 		if (
 			typeof Intl !== 'undefined' &&

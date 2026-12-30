@@ -58,11 +58,11 @@ import { Selection } from '~/ai/chat/runtime/selection'
 import { SessionProcessor } from '~/ai/chat/runtime/session-processor'
 import { TaskManager } from '~/ai/chat/runtime/task-manager'
 import { ToolExecutor } from '~/ai/chat/runtime/tool-executor'
+import { SessionsFileBackend } from '~/ai/chat/session/session-files'
 import {
-	SessionsFileBackend,
-	getChatSessionId,
-} from '~/ai/chat/session/session-files'
-import { SessionStore } from '~/ai/chat/session/session-store'
+	SessionStore,
+	SessionUnavailableError,
+} from '~/ai/chat/session/session-store'
 import type { ChatModalMountTarget } from '~/ai/chat/ui/modal-mount'
 import { resolveProviderSetupState } from '~/ai/chat/ui/provider-setup'
 import type {
@@ -84,7 +84,6 @@ import { openProviderSetupModelEditor } from '~/components/ModelEditorModal'
 import i18n from '~/i18n'
 import createId from '~/utils/create-id'
 import logger from '~/utils/logger'
-import { onLocalPathChanged } from '~/utils/local-vault-io'
 import type NutstorePlugin from '..'
 import { BaseService } from './service.interface'
 
@@ -166,20 +165,15 @@ export default class ChatService extends BaseService {
 			new SessionsFileBackend(app),
 			(sessionId, session) => {
 				this.runtimeStates.resetExecution(sessionId)
-				this.taskManager?.cleanupSessionAgentTracking(session)
+				this.taskManager.cleanupSessionAgentTracking(session)
+				this.taskManager.restoreMasterTaskContinuations(session)
+				if (sessionId === this.state.activeSessionId) this.notifier.notify()
 			},
 		)
 		scope.register(
-			onLocalPathChanged((path) => {
-				const id = getChatSessionId(path)
-				if (
-					!id ||
-					this.state.loadedSessions.has(id) ||
-					this.state.deletedSessionIds.has(id)
-				)
-					return
+			this.store.watchSessionFiles((metadataChanged) => {
 				this.sessionHistoryDirty = true
-				if (this.store.invalidateHistoryItem(id)) this.notify()
+				if (metadataChanged) this.notify()
 			}),
 		)
 		const memory = plugin.ai.memory.repository
@@ -314,6 +308,7 @@ export default class ChatService extends BaseService {
 
 	private notify() {
 		if (this.scope.signal.aborted) return
+		void this.store.refreshActiveSession()
 		this.notifier.notify()
 	}
 
@@ -361,11 +356,6 @@ export default class ChatService extends BaseService {
 			this.scope.signal,
 		)
 		this.scope.check()
-		if (initialSession) {
-			const restored =
-				this.taskManager.restoreMasterTaskContinuations(initialSession)
-			if (restored) await this.store.persistSession(initialSession)
-		}
 
 		if (!initialSession) {
 			const session = await this.createEmptySession()
@@ -392,16 +382,10 @@ export default class ChatService extends BaseService {
 
 		await this.initialize()
 		this.scope.check()
-		const persisted: Promise<unknown>[] = []
-		for (const session of this.state.loadedSessions.values()) {
-			if (this.selection.sanitizeSessionSelection(session)) {
-				persisted.push(this.store.persistSession(session))
-			}
-		}
-
-		if (persisted.length > 0) {
-			await Promise.all(persisted)
-		}
+		// Provider availability is device-specific. Save a fallback only with
+		// the next explicit edit to that conversation.
+		for (const session of this.state.loadedSessions.values())
+			this.selection.sanitizeSessionSelection(session)
 		this.notify()
 	}
 
@@ -813,7 +797,7 @@ export default class ChatService extends BaseService {
 		this.scope.check()
 		this.state.loadedSessions.set(session.id, session)
 		this.state.activeSessionId = session.id
-		this.store.upsertSessionIndexItem(session, i18n.t('chatbox.newChat'), true)
+		this.store.upsertSessionIndexItem(session, i18n.t('chatbox.newChat'))
 		this.runtimeStates.get(session.id)
 		this.notify()
 		void this.store.persistSession(session).catch((error) => {
@@ -853,11 +837,9 @@ export default class ChatService extends BaseService {
 			return
 		}
 
-		const session = await this.store.loadSessionById(sessionId)
+		await this.store.loadSessionById(sessionId)
 		this.scope.check()
 		this.state.activeSessionId = sessionId
-		const restored = this.taskManager.restoreMasterTaskContinuations(session)
-		if (restored) await this.store.persistSession(session)
 		this.notify()
 	}
 
@@ -1085,11 +1067,18 @@ export default class ChatService extends BaseService {
 		await this.initialize()
 		this.scope.check()
 		const normalizedText = text.trim()
-		const session =
-			this.state.loadedActiveSession || (await this.createSession())
-		if (!session) {
-			return false
+		const activeId = this.state.activeSessionId
+		let session: ChatSession
+		try {
+			session = activeId
+				? await this.store.loadSessionById(activeId)
+				: await this.createSession()
+		} catch (error) {
+			if (error instanceof SessionUnavailableError) return false
+			throw error
 		}
+		this.scope.check()
+		if (session !== this.state.loadedActiveSession) return false
 		const runtime = this.runtimeStates.get(session.id)
 		const userContext = this.userContextManager.dedupeUserContextItems([
 			...runtime.draft.userContext,

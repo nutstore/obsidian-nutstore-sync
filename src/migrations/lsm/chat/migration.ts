@@ -17,7 +17,7 @@ import { readLocalText, removeLocalPath } from '~/utils/local-vault-io'
 const metaPath = `${CHAT_ROOT_DIR}/chat-meta.json`
 
 export async function migrateChatSessions(
-	app: Pick<App, 'vault' | 'fileManager'>,
+	app: Pick<App, 'vault' | 'fileManager' | 'secretStorage'>,
 ) {
 	const source = createIndexedDbSessionStore()
 	const backend = new SessionsFileBackend(app)

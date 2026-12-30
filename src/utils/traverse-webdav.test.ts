@@ -16,10 +16,7 @@ import type {
 import { fileStatToStatModel } from './file-stat-to-stat-model'
 import type { NutstoreEndpointSettings } from './nutstore-endpoints'
 import { RequestUrlError } from './request-url-error'
-import {
-	FULL_RESCAN_INTERVAL_MS,
-	ResumableWebDAVTraversal,
-} from './traverse-webdav'
+import { ResumableWebDAVTraversal } from './traverse-webdav'
 
 vi.mock('~/api/delta', () => ({ getDelta: vi.fn() }))
 vi.mock('~/api/latestDeltaCursor', () => ({ getLatestDeltaCursor: vi.fn() }))
@@ -86,18 +83,13 @@ function httpError(status = 404) {
 	} as RequestUrlResponse)
 }
 
-function traversal(options?: {
-	now?: () => number
-	fullRescanIntervalMs?: number
-}) {
+function traversal() {
 	return new ResumableWebDAVTraversal({
 		settings: endpointSettings,
 		token: 'test-token',
 		remoteBaseDir: root,
 		kvKey: 'test-cache',
 		cache: cacheStore,
-		now: options?.now,
-		fullRescanIntervalMs: options?.fullRescanIntervalMs,
 	})
 }
 
@@ -266,7 +258,6 @@ describe('remote traversal recovery', () => {
 		const freshNote = `${folder}Fresh 新笔记 🌱.md`
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			nodes: {
@@ -300,7 +291,6 @@ describe('remote traversal recovery', () => {
 		const nested = `${folder}Nested 子文件 📄.md`
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			nodes: {
@@ -359,7 +349,6 @@ describe('remote traversal recovery', () => {
 	it('discovers children of a new directory during incremental traversal', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			nodes: { [root]: [] },
@@ -419,7 +408,6 @@ describe('remote traversal recovery', () => {
 	it('persists the applied delta page cursor when the following page fails', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			nodes: { [root]: [] },
@@ -449,7 +437,6 @@ describe('remote traversal recovery', () => {
 	it('does not commit a batched stat or advance the cursor when a fallback fails', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			nodes: {
@@ -479,7 +466,6 @@ describe('remote traversal recovery', () => {
 	it('rejects stalled delta cursor when hasMore is true', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'same-cursor',
 			queue: [],
 			nodes: { [root]: [] },
@@ -498,7 +484,6 @@ describe('remote traversal recovery', () => {
 	it('uses revision short-circuit and atomic PROPFIND Depth: 0 without mixing delta.modified', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
 			nodes: {
@@ -596,7 +581,6 @@ describe('remote traversal recovery', () => {
 	it('preserves existing cache and cursor when getLatestDeltaCursor fails during delta reset=true', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'old-cursor',
 			queue: [],
 			nodes: {
@@ -627,7 +611,6 @@ describe('remote traversal recovery', () => {
 	it('throws when multi-page delta cursor cycles back to an already-seen cursor', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
 			nodes: { [root]: [] },
@@ -656,7 +639,6 @@ describe('remote traversal recovery', () => {
 	it('reconciles 404 file write via parent directory instead of trusting a single 404 to delete', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
 			nodes: {
@@ -679,34 +661,8 @@ describe('remote traversal recovery', () => {
 		expect(cache?.pendingVerification).toEqual([])
 	})
 
-	it('triggers periodic full rescan after 24h and records lastFullScanAt on completion', async () => {
-		let clockMs = 1_700_000_000_000
-		const now = () => clockMs
-		vi.mocked(getDirectoryContents).mockResolvedValue([
-			stat(note, false, 'etag-1'),
-		])
-		await traversal({ now }).traverse()
-		expect(cache?.lastFullScanAt).toBe(clockMs)
-
-		// Advance 25h: the next traverse re-verifies the tree and stamps completion only at the end.
-		clockMs += FULL_RESCAN_INTERVAL_MS + 60_000
-		vi.mocked(getDirectoryContents).mockClear()
-		vi.mocked(getLatestDeltaCursor).mockResolvedValueOnce({
-			response: { cursor: 'fresh-cursor' },
-		})
-		delta([], 'fresh-cursor')
-		vi.mocked(getDirectoryContents).mockResolvedValueOnce([
-			stat(note, false, 'etag-acl-shared'),
-		])
-		const rescanned = await traversal({ now }).traverse()
-		expect(getDirectoryContents).toHaveBeenCalledTimes(1)
-		expect(rescanned[0]).toMatchObject({ etag: 'etag-acl-shared' })
-		expect(cache?.lastFullScanAt).toBe(clockMs)
-	})
-
 	it('rebuilds on a delta reset and discards unresolved paths from the old snapshot', async () => {
 		cache = {
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			pendingVerification: [folder],
@@ -760,7 +716,6 @@ describe('remote traversal recovery', () => {
 
 	it('stops ascending when the sync root also returns 404', async () => {
 		cache = {
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			pendingVerification: [folder],
@@ -852,7 +807,6 @@ describe('remote traversal recovery', () => {
 	it('skips IDB persistence on zero-change incremental scans while persisting cursor-only advances once', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'start',
 			queue: [],
 			nodes: { [root]: [] },
@@ -961,7 +915,6 @@ describe('remote traversal recovery', () => {
 	it('rejects non-reset delta responses missing cursor even when hasMore is false without corrupting rootCursor', async () => {
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'valid-cursor-1',
 			queue: [],
 			nodes: {
@@ -1065,7 +1018,6 @@ describe('remote traversal recovery', () => {
 		const trigger = `${folder}触发核验 🌱.md`
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
 			unreadablePaths: [
@@ -1163,7 +1115,6 @@ describe('remote traversal recovery', () => {
 		const lockedChild = `${lockedSub}内部笔记 📄.md`
 		cache = {
 			pendingVerification: [],
-			lastFullScanAt: Date.now(),
 			rootCursor: 'c1',
 			queue: [],
 			nodes: {
@@ -1213,47 +1164,5 @@ describe('remote traversal recovery', () => {
 			},
 		])
 		expect(cache?.nodes[lockedSub]).toBeUndefined()
-	})
-
-	it('preserves existing cache and unreadablePaths when getLatestDeltaCursor fails during periodic full rescan', async () => {
-		let clockMs = 1_700_000_000_000
-		const now = () => clockMs
-		const restricted = `${folder}受限笔记 🔒.md`
-		cache = {
-			pendingVerification: [],
-			lastFullScanAt: clockMs,
-			rootCursor: 'valid-cursor-1',
-			queue: [],
-			unreadablePaths: [
-				{
-					path: restricted,
-					operation: 'stat',
-					status: 'HTTP/1.1 403 Forbidden',
-				},
-			],
-			nodes: {
-				[root]: [fileStatToStatModel(stat(note, false, 'etag-keep'))],
-			},
-		}
-
-		clockMs += FULL_RESCAN_INTERVAL_MS + 60_000
-		vi.mocked(getLatestDeltaCursor).mockRejectedValueOnce(
-			new Error('Cursor service timeout'),
-		)
-
-		await expect(traversal({ now }).traverse()).rejects.toThrow(
-			'Cursor service timeout',
-		)
-		expect(cacheStore.write).not.toHaveBeenCalled()
-		expect(cache?.rootCursor).toBe('valid-cursor-1')
-		expect(cache?.lastFullScanAt).toBe(1_700_000_000_000)
-		expect(cache?.nodes[root]).toHaveLength(1)
-		expect(cache?.unreadablePaths).toEqual([
-			{
-				path: restricted,
-				operation: 'stat',
-				status: 'HTTP/1.1 403 Forbidden',
-			},
-		])
 	})
 })

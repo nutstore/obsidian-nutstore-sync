@@ -1,5 +1,10 @@
 import type { LanguageModelUsage } from 'ai'
-import type { AppUIMessage, ChatAgentState, ChatSession } from '~/ai/chat/types'
+import type {
+	AppUIMessage,
+	ChatAgentState,
+	ChatSession,
+	ChatSubagentState,
+} from '~/ai/chat/types'
 import type { ChatTodoItem } from '~/migrations/versioned-types'
 
 export function resolveUsedContextTokens(usage?: LanguageModelUsage) {
@@ -18,14 +23,14 @@ function getActiveTimeline(session: ChatSession): AppUIMessage[] {
 	return getMasterAgent(session).timeline
 }
 
-function collectSubagents(agent: ChatAgentState): ChatAgentState[] {
+function collectSubagents(agent: ChatAgentState): ChatSubagentState[] {
 	return Object.values(agent.subagents).flatMap((child) => [
 		child,
 		...collectSubagents(child),
 	])
 }
 
-export function getSessionSubagents(session: ChatSession): ChatAgentState[] {
+export function getSessionSubagents(session: ChatSession) {
 	return collectSubagents(getMasterAgent(session)).sort(
 		(left, right) => right.createdAt - left.createdAt,
 	)

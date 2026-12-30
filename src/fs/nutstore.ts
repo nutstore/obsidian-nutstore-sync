@@ -20,6 +20,7 @@ import completeLossDir from './utils/complete-loss-dir'
 export class NutstoreFileSystem implements AbstractFileSystem {
 	issues: ScanIssue[] = []
 	readonly scanned = new Map<string, StatModel>()
+	private hasWalked = false
 
 	constructor(
 		private options: {
@@ -58,7 +59,11 @@ export class NutstoreFileSystem implements AbstractFileSystem {
 			throwIfCancelled: this.options.throwIfCancelled,
 		})
 
-		const traversedStats = await traversal.traverse()
+		// A post-write metadata refresh belongs to the same sync run.
+		const traversedStats = await traversal.traverse({
+			recheckUnreadable: !this.hasWalked,
+		})
+		this.hasWalked = true
 
 		for (const entry of traversal.getUnreadableEntries()) {
 			const localPath = toLocalPath(base, entry.path)

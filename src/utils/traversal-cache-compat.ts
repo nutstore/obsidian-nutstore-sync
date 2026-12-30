@@ -64,9 +64,7 @@ export function isTraversalCacheCompatible(
 		!isNodeIndex(cache.nodes) ||
 		(cache.unreadablePaths !== undefined &&
 			(!Array.isArray(cache.unreadablePaths) ||
-				!cache.unreadablePaths.every(isUnreadableEntry))) ||
-		(cache.lastFullScanAt !== undefined &&
-			!Number.isFinite(cache.lastFullScanAt))
+				!cache.unreadablePaths.every(isUnreadableEntry)))
 	) {
 		return false
 	}

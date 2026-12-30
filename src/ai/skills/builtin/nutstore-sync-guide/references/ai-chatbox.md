@@ -57,9 +57,22 @@ Chat sessions persist as individual JSON files in the vault:
 ```
 
 The first hexadecimal digit of the SHA-256 hash of the session ID selects
-one of sixteen buckets. Each file holds its title alongside the snapshot.
-Chatbox reads titles as the corresponding history rows come into view and
-caches them in memory. Session files sync through the vault sync feature.
+one of sixteen buckets. Each file can hold a title alongside the snapshot.
+If the title is missing, Chatbox derives one from the first user message
+with text when you open the conversation. It saves that title with the next edit.
+
+Chatbox sorts history by each conversation's last update and opens the
+most recently updated readable session on startup. Viewing a conversation
+leaves its position unchanged. If a session is missing its update time,
+Chatbox uses the last timestamped message in the main conversation, then
+the session or main agent's creation time. Undated sessions appear last.
+Chatbox caches these sort times locally and loads titles as history rows come
+into view. Opening history or a conversation leaves its file unchanged.
+
+Vault sync refreshes an open conversation when it is idle. During a reply,
+Chatbox merges incoming changes on save and refreshes the conversation when
+the current work finishes. Unsent drafts stay local.
+
 Context can be compressed manually or automatically, and a message can be
 recalled, optionally restoring the file changes it made.
 

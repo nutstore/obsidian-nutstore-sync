@@ -134,6 +134,7 @@ export class MessageOps {
 			agent.timeline.splice(idx, 1)
 			delete agent.operations[target.id]
 		}
+		session.updatedAt = Date.now()
 		void this.store.persistSession(session)
 		this.notify()
 	}
@@ -174,6 +175,7 @@ export class MessageOps {
 			}
 			runtime.draft.userContext = recalledUserContext
 			runtime.draft.text = recalledText
+			session.updatedAt = Date.now()
 			const persistence = this.store.persistSession(session)
 			this.notify()
 			await persistence

@@ -223,19 +223,37 @@ const agentSchema = z.object({
 	},
 })
 export const CHAT_SESSION_VERSION = 2
-export const persistedSessionSchema = z.object({
+// Older snapshots can lack these three times. Child tasks and executions
+// still require a creation time for scheduling and duration calculations.
+const sessionTime = z.optional(z.nullable(z.number()))
+const masterSchema = z.extend(agentSchema, { createdAt: sessionTime })
+const sessionFields = {
 	schemaVersion: z.literal(CHAT_SESSION_VERSION),
 	id: z.string(),
-	createdAt: z.number(),
-	updatedAt: z.number(),
+	createdAt: sessionTime,
+	updatedAt: sessionTime,
+	appId: z.optional(z.string()),
+}
+// Scanning the history should not validate or copy every message part.
+export const sessionMetadataSchema = z.object({
+	...sessionFields,
+	subagents: z.object({
+		master: z.object({
+			createdAt: sessionTime,
+			timeline: z.array(z.unknown()),
+		}),
+	}),
+})
+export const persistedSessionSchema = z.object({
+	...sessionFields,
 	model: z.optional(model),
 	systemPrompt: z.optional(z.string()),
 	disabledMcpServers: z.optional(z.array(z.string())),
-	appId: z.optional(z.string()),
-	subagents: z.object({ master: agentSchema }),
+	subagents: z.object({ master: masterSchema }),
 })
 export type PersistedChatSession = z.infer<typeof persistedSessionSchema>
-export type PersistedAgent = z.infer<typeof agentSchema>
+export type PersistedAgent = z.infer<typeof masterSchema>
+export type SessionMetadata = z.infer<typeof sessionMetadataSchema>
 export interface ChatSessionFilePayload {
 	session: PersistedChatSession
 	title?: string

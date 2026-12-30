@@ -14,6 +14,7 @@ export function SessionHistoryItem(props: {
 	onDelete: (sessionId: string) => void
 }) {
 	const activate = () => props.onSelect(props.sessionId)
+	const hasTime = () => props.metadata?.updatedAt != null
 
 	const showSessionMenu = (event: MouseEvent) => {
 		event.preventDefault()
@@ -68,19 +69,20 @@ export function SessionHistoryItem(props: {
 					<div class=":uno: truncate pr-1 text-sm font-medium text-[var(--text-normal)]">
 						{props.metadata?.title ?? props.sessionId}
 					</div>
-					<div class=":uno: mt-2 flex items-center gap-1 text-xs text-[var(--text-muted)]">
-						<Show when={props.metadata}>
-							{(metadata) => formatTime(metadata().createdAt)}
-						</Show>
-						<Show when={props.metadata?.appId}>
-							<span title={t('apps.workspace')}> · App</span>
-						</Show>
-						<Show when={props.isRunning}>
-							<span class=":uno: font-medium text-[var(--color-yellow)]">
-								· {t('chatbox.ui.history.sessionRunning')}
-							</span>
-						</Show>
-					</div>
+					<Show when={hasTime() || props.metadata?.appId || props.isRunning}>
+						<div class=":uno: mt-2 flex items-center gap-1 text-xs text-[var(--text-muted)]">
+							{formatTime(props.metadata?.updatedAt)}
+							<Show when={props.metadata?.appId}>
+								<span title={t('apps.workspace')}>{hasTime() && '· '}App</span>
+							</Show>
+							<Show when={props.isRunning}>
+								<span class=":uno: font-medium text-[var(--color-yellow)]">
+									{(hasTime() || props.metadata?.appId) && '· '}
+									{t('chatbox.ui.history.sessionRunning')}
+								</span>
+							</Show>
+						</div>
+					</Show>
 				</div>
 				<div class=":uno: shrink-0">
 					<div

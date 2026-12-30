@@ -25,8 +25,6 @@ import { isTraversalCacheCompatible } from './traversal-cache-compat'
 import type { NutstoreEndpointSettings } from './nutstore-endpoints'
 import { MaybePromise } from './types'
 
-export const FULL_RESCAN_INTERVAL_MS = 24 * 60 * 60 * 1000
-
 // Global mutex map: one lock per kvKey
 const traversalLocks = new Map<string, AsyncMutex>()
 
@@ -75,7 +73,6 @@ export class ResumableWebDAVTraversal {
 	>
 	private saveInterval: number
 	private saveIntervalMs: number
-	private fullRescanIntervalMs: number
 	private now: () => number
 	private settings: NutstoreEndpointSettings
 	private onProgress?: (progress: WebDAVTraversalProgress) => void
@@ -89,9 +86,8 @@ export class ResumableWebDAVTraversal {
 	// PROPFIND entries lacking a 200 propstat (e.g., per-item 403). Persisted so
 	// subsequent incremental runs keep protecting their subtrees via SyncScope.
 	private unreadablePaths = new Map<string, RemoteUnreadableEntry>()
+	private readonly checkedUnreadablePaths = new Set<string>()
 	private nodes: Record<string, StatModel[]> = {}
-	private lastFullScanAt?: number
-	private fullScanFromRoot = false
 	private processedCount: number = 0
 	private discoveredCount: number = 0
 	private processedChanges: number = 0
@@ -126,7 +122,6 @@ export class ResumableWebDAVTraversal {
 		cache: Pick<LocalJsonStore<TraverseWebDAVCache>, 'read' | 'write' | 'clear'>
 		saveInterval?: number
 		saveIntervalMs?: number
-		fullRescanIntervalMs?: number
 		now?: () => number
 		onProgress?: (progress: WebDAVTraversalProgress) => void
 		signal?: AbortSignal
@@ -140,10 +135,6 @@ export class ResumableWebDAVTraversal {
 		this.cache = options.cache
 		this.saveInterval = Math.max(options.saveInterval ?? 50, 1)
 		this.saveIntervalMs = Math.max(options.saveIntervalMs ?? 5_000, 1)
-		this.fullRescanIntervalMs = Math.max(
-			options.fullRescanIntervalMs ?? FULL_RESCAN_INTERVAL_MS,
-			1,
-		)
 		this.now = options.now ?? (() => Date.now())
 		this.onProgress = options.onProgress
 		this.signal = options.signal
@@ -195,8 +186,9 @@ export class ResumableWebDAVTraversal {
 		)
 	}
 
-	private async syncLocked(): Promise<void> {
+	private async syncLocked(recheckUnreadable: boolean): Promise<void> {
 		this.checkCancelled()
+		this.checkedUnreadablePaths.clear()
 		this.lastSavedAt = this.now()
 		await this.loadState()
 		// Keep the excluded directory entry in its parent to protect it from
@@ -228,52 +220,23 @@ export class ResumableWebDAVTraversal {
 			}
 		}
 
+		const hasPendingWork =
+			this.queue.length > 0 || this.pendingVerification.size > 0
 		const hasCompleteCache =
-			this.queue.length === 0 &&
-			this.pendingVerification.size === 0 &&
+			!hasPendingWork &&
 			Boolean(this.rootCursor) &&
 			Object.keys(this.nodes).length > 0
 
-		// ACL/sharing changes never emit delta events, so periodic full scans re-verify the tree.
-		const needsPeriodicRescan =
-			hasCompleteCache &&
-			(this.lastFullScanAt === undefined ||
-				this.now() - this.lastFullScanAt >= this.fullRescanIntervalMs)
-
 		try {
-			if (hasCompleteCache && !needsPeriodicRescan) {
+			if (hasCompleteCache) {
 				await this.incrementalScan()
 			} else {
-				if (
-					needsPeriodicRescan ||
-					(this.queue.length === 0 && this.pendingVerification.size === 0)
-				) {
-					// Fetch the fresh cursor before clearing local state so an error or
-					// cancellation never persists an empty mirror over a valid cache.
-					const { response } = await this.executeWithRetry(() =>
-						getLatestDeltaCursor({
-							token: this.token,
-							throwIfCancelled: this.throwIfCancelled,
-							settings: this.settings,
-							folderName: getRootFolderName(this.remoteBaseDir),
-						}),
-					)
-					this.nodes = {}
-					this.pendingVerification.clear()
-					this.unreadablePaths.clear()
-					this.processedCount = 0
-					this.discoveredCount = 0
-					this.rootCursor = response.cursor
-					this.queue = [this.remoteBaseDir]
-					this.lastFullScanAt = undefined
-					this.fullScanFromRoot = true
-					this.markDirty()
-				} else if (this.lastFullScanAt === undefined) {
-					// Resuming an incomplete initial, reset, or periodic full scan.
-					this.fullScanFromRoot = true
-				}
-
+				if (!hasPendingWork) await this.startFullScan()
 				await this.bfsTraverse()
+			}
+			if (recheckUnreadable && this.unreadablePaths.size) {
+				await this.recheckUnreadablePaths()
+				if (this.queue.length > 0) await this.bfsTraverse()
 			}
 		} finally {
 			await this.saveState({ allowWhenCancelled: true })
@@ -281,9 +244,29 @@ export class ResumableWebDAVTraversal {
 		this.emitProgress('complete')
 	}
 
-	async traverse(): Promise<StatModel[]> {
+	private async startFullScan(): Promise<void> {
+		// Keep the existing snapshot intact if fetching the new cursor fails.
+		const { response } = await this.executeWithRetry(() =>
+			getLatestDeltaCursor({
+				token: this.token,
+				throwIfCancelled: this.throwIfCancelled,
+				settings: this.settings,
+				folderName: getRootFolderName(this.remoteBaseDir),
+			}),
+		)
+		this.nodes = {}
+		this.pendingVerification.clear()
+		this.unreadablePaths.clear()
+		this.processedCount = 0
+		this.discoveredCount = 0
+		this.rootCursor = response.cursor
+		this.queue = [this.remoteBaseDir]
+		this.markDirty()
+	}
+
+	async traverse({ recheckUnreadable = true } = {}): Promise<StatModel[]> {
 		return await this.lock.runExclusive(async () => {
-			await this.syncLocked()
+			await this.syncLocked(recheckUnreadable)
 			return this.getAllFromCache()
 		})
 	}
@@ -299,6 +282,7 @@ export class ResumableWebDAVTraversal {
 	): void {
 		const key = this.normalizeForComparison(path)
 		if (!this.isWithinRemoteScope(key)) return
+		this.checkedUnreadablePaths.add(key)
 		const prev = this.unreadablePaths.get(key)
 		// A directory whose own listing failed stays protected as a list failure
 		// even if a later parent listing reports the same child unreadable.
@@ -358,7 +342,7 @@ export class ResumableWebDAVTraversal {
 	/**
 	 * BFS traversal (initial scan or resume)
 	 */
-	private async bfsTraverse(): Promise<StatModel[]> {
+	private async bfsTraverse(): Promise<void> {
 		// Remember paths suspended within this traversal invocation so an
 		// interrupted resumed run can still verify its pending directories once.
 		const suspendedDirectories = new Set<string>()
@@ -449,6 +433,18 @@ export class ResumableWebDAVTraversal {
 				} catch (err) {
 					if (
 						err instanceof RequestUrlError &&
+						(err.res.status === 403 || err.res.status === 404) &&
+						this.unreadablePaths.get(currentCmp)?.operation === 'list' &&
+						normalizedPath !== this.normalizeDirPath(this.remoteBaseDir)
+					) {
+						// A failed permission probe cannot confirm deletion.
+						this.recordUnreadable(currentCmp, 'list', `HTTP ${err.res.status}`)
+						this.queue.shift()
+						this.markDirty()
+						continue
+					}
+					if (
+						err instanceof RequestUrlError &&
 						err.res.status === 404 &&
 						normalizedPath !== this.normalizeDirPath(this.remoteBaseDir)
 					) {
@@ -477,12 +473,7 @@ export class ResumableWebDAVTraversal {
 				this.queue.length === 0 &&
 				this.pendingVerification.size === 0
 			) {
-				if (this.fullScanFromRoot) {
-					this.lastFullScanAt = this.now()
-					this.fullScanFromRoot = false
-					this.markDirty()
-				}
-				return this.getAllFromCache()
+				return
 			}
 		}
 	}
@@ -753,25 +744,7 @@ export class ResumableWebDAVTraversal {
 				logger.warn(
 					'Delta reset during traversal, clearing cache and will trigger full re-scan',
 				)
-				// Fetch the fresh cursor before clearing local state so an interruption
-				// never persists an empty mirror paired with an expired cursor.
-				const { response: cursorResponse } = await this.executeWithRetry(() =>
-					getLatestDeltaCursor({
-						token: this.token,
-						throwIfCancelled: this.throwIfCancelled,
-						settings: this.settings,
-						folderName: getRootFolderName(this.remoteBaseDir),
-					}),
-				)
-				this.nodes = {}
-				this.pendingVerification.clear()
-				this.unreadablePaths.clear()
-				this.queue = [this.remoteBaseDir]
-				this.lastFullScanAt = undefined
-				this.fullScanFromRoot = true
-				this.processedCount = 0
-				this.rootCursor = cursorResponse.cursor
-				this.markDirty()
+				await this.startFullScan()
 				return this.rootCursor
 			}
 
@@ -797,12 +770,70 @@ export class ResumableWebDAVTraversal {
 	/**
 	 * Incremental scan using fetchAllDelta
 	 */
-	private async incrementalScan(): Promise<StatModel[]> {
+	private async incrementalScan(): Promise<void> {
 		this.rootCursor = await this.applyDeltaDuringTraversal(this.rootCursor)
 		if (this.queue.length > 0 || this.pendingVerification.size > 0) {
-			return this.bfsTraverse()
+			await this.bfsTraverse()
 		}
-		return this.getAllFromCache()
+	}
+
+	// Permission changes can be invisible to delta. Only probe paths that
+	// weren't already checked by a listing or delta in this sync run.
+	private async recheckUnreadablePaths(): Promise<void> {
+		for (const [path, entry] of this.unreadablePaths) {
+			const parent = dirname(path)
+			const parentKey = this.normalizeDirPath(parent)
+			if (
+				this.checkedUnreadablePaths.has(path) ||
+				!this.isWithinRemoteScope(path) ||
+				!this.nodes[parentKey] ||
+				this.unreadablePaths.has(parent)
+			)
+				continue
+
+			this.checkCancelled()
+			if (entry.operation === 'list') {
+				this.enqueueDirectory(path)
+				continue
+			}
+
+			const result = await this.statPath(path)
+			if (result.status === 'not-found') continue
+			if (result.status === 'unreadable') {
+				this.recordUnreadable(path, 'stat', result.statusText)
+				continue
+			}
+			this.upsertChildInParent(parentKey, result.stat)
+			if (result.stat.isDir) {
+				// Keep the subtree protected until its listing also succeeds.
+				this.recordUnreadable(path, 'list')
+				this.enqueueDirectory(path)
+			} else {
+				this.clearUnreadable(path)
+			}
+		}
+	}
+
+	private async statPath(path: string): Promise<RemoteStatResult> {
+		try {
+			return await statRemotePath(
+				this.settings,
+				this.token,
+				path,
+				this.throwIfCancelled,
+				() => this.emitProgress('retrying', path),
+				this.signal,
+			)
+		} catch (error) {
+			if (
+				error instanceof RequestUrlError &&
+				error.res.status === 403 &&
+				this.unreadablePaths.has(path)
+			) {
+				return { status: 'unreadable', statusText: 'HTTP 403' }
+			}
+			throw error
+		}
 	}
 
 	private getCachedNodeKind(normalizedPath: string): 'dir' | 'file' | 'none' {
@@ -842,6 +873,7 @@ export class ResumableWebDAVTraversal {
 			),
 			stat,
 		]
+		this.discoveredCount += this.nodes[parentKey].length - parentItems.length
 	}
 
 	private removeChildFromParent(parentKey: string, targetCmp: string): void {
@@ -970,14 +1002,7 @@ export class ResumableWebDAVTraversal {
 				const stat = listed?.get(item.key)
 				const result: RemoteStatResult = stat
 					? { status: 'ok', stat }
-					: await statRemotePath(
-							this.settings,
-							this.token,
-							item.key,
-							this.throwIfCancelled,
-							() => this.emitProgress('retrying', item.key),
-							this.signal,
-						)
+					: await this.statPath(item.key)
 				if (result.status === 'not-found') {
 					resolvedFiles.set(item.key, {
 						kind: 'missing-verify',
@@ -1136,8 +1161,6 @@ export class ResumableWebDAVTraversal {
 				this.pendingVerification.clear()
 				this.unreadablePaths.clear()
 				this.nodes = {}
-				this.lastFullScanAt = undefined
-				this.fullScanFromRoot = false
 				this.dirty = false
 				this.lastSavedAt = this.now()
 				return
@@ -1152,8 +1175,6 @@ export class ResumableWebDAVTraversal {
 				]),
 			)
 			this.nodes = cache.nodes || {}
-			this.lastFullScanAt = cache.lastFullScanAt
-			this.fullScanFromRoot = false
 			this.processedCount = Object.keys(this.nodes).length
 			this.discoveredCount = this.countDiscoveredItems()
 			this.dirty = false
@@ -1180,7 +1201,6 @@ export class ResumableWebDAVTraversal {
 					? { unreadablePaths: [...this.unreadablePaths.values()] }
 					: {}),
 				nodes: this.nodes,
-				lastFullScanAt: this.lastFullScanAt,
 			})
 			this.dirty = false
 			this.lastSavedAt = this.now()

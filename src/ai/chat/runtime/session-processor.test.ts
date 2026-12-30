@@ -48,7 +48,10 @@ function createHarness(
 			const message: AppUIMessage = {
 				id: `user-${++messageNumber}`,
 				role: 'user',
-				metadata: { createdAt: currentSession.updatedAt },
+				metadata:
+					currentSession.updatedAt == null
+						? undefined
+						: { createdAt: currentSession.updatedAt },
 				parts: [{ type: 'text', text }],
 			}
 			agent.timeline.push(message)

@@ -1,3 +1,19 @@
+import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
+import { ChatState } from '~/ai/chat/runtime/chat-state'
+import {
+	claimNextTurn,
+	completeActiveTurn,
+	enqueueUserSubmission,
+} from '~/ai/chat/runtime/master-turn-scheduler'
+import { RuntimeStates } from '~/ai/chat/runtime/runtime-state'
+import { Selection } from '~/ai/chat/runtime/selection'
+import {
+	SessionsFileBackend,
+	getChatSessionPath,
+} from '~/ai/chat/session/session-files'
+import { SessionStore } from '~/ai/chat/session/session-store'
+import type { AppUIMessage } from '~/ai/chat/types'
+import { isSessionFilePayload } from '~/migrations/versioned-types/chat-session'
 import { LocalObjectStorage } from '~/storage'
 import { migrationHost } from '@test/harness/migration-host'
 import { migrateSync } from '~/migrations/lsm/sync/migration'
@@ -428,6 +444,209 @@ describe('Sync engine deterministic simulation (DST)', () => {
 	afterEach(() => {
 		vi.restoreAllMocks()
 		obsidianRuntime.reset()
+	})
+
+	describe('Chat session sync', () => {
+		const id = 'session-chat-sync'
+		const path = getChatSessionPath(id)
+		const remotePath = REMOTE_BASE_DIR + path
+		function message(key: string, createdAt?: number): AppUIMessage {
+			return {
+				id: key,
+				role: 'user',
+				parts: [{ type: 'text', text: key }],
+				metadata: createdAt === undefined ? undefined : { createdAt },
+			}
+		}
+		function snapshot(
+			times: 'complete' | 'missingUpdate' | 'undated',
+			title = 'Original',
+			remoteEdit = false,
+		) {
+			const master = createEmptyMasterAgent(1)
+			master.timeline.push(
+				message('first', times === 'undated' ? undefined : 2),
+			)
+			if (remoteEdit) master.timeline.push(message('remote', 4))
+			const createdAt = times === 'undated' ? undefined : 1
+			return (
+				JSON.stringify({
+					title,
+					session: {
+						schemaVersion: 2,
+						id,
+						createdAt,
+						updatedAt: times === 'complete' ? (remoteEdit ? 4 : 3) : undefined,
+						subagents: { master: { ...master, createdAt } },
+					},
+				}) + '\n'
+			)
+		}
+		async function download(content: string) {
+			const world = createSyncWorld()
+			world.remote.seedFile(remotePath, content)
+			expect((await runSync(world)).completed).toBe(true)
+			expect(world.vault.readTextDirect(path)).toBe(content)
+			world.remote.clearOps()
+			world.vault.clearMutations()
+			world.clock.advance(2000)
+			const state = new ChatState()
+			const selection: Selection = new Selection(
+				() => world.settings.ai,
+				state,
+				() => {},
+				(session) => store.persistSession(session),
+			)
+			const runtimes = new RuntimeStates(state)
+			const store = new SessionStore(
+				state,
+				selection,
+				new SessionsFileBackend(world.vault.app),
+				(id) => runtimes.resetExecution(id),
+			)
+			return { world, state, store, runtimes }
+		}
+		it('leaves a downloaded conversation untouched when only scanning history', async () => {
+			const original = snapshot('missingUpdate')
+			const { world, state, store } = await download(original)
+			await store.refreshSessionIds()
+			expect(state.loadedSessions.size).toBe(0)
+			expect((await runSync(world)).completed).toBe(true)
+			expect({
+				writes: world.userMutations().filter((m) => m.path === path).length,
+				uploads: world.remote.ops.filter(
+					(op) => op.op === 'put' && op.path === remotePath,
+				).length,
+			}).toEqual({ writes: 0, uploads: 0 })
+			expect(world.vault.readTextDirect(path)).toBe(original)
+		})
+		it('accepts a remote title edit after scanning an undated conversation', async () => {
+			const { world, store } = await download(snapshot('undated'))
+			await store.refreshSessionIds()
+			world.clock.advance(2000)
+			const renamed = snapshot('undated', 'Remote title')
+			world.remote.seedFile(remotePath, renamed)
+			const result = await runSync(world)
+			expect(result).toMatchObject({
+				completed: true,
+				failedCount: 0,
+				pendingCount: 0,
+			})
+			expect(world.vault.readTextDirect(path)).toBe(renamed)
+		})
+		it('keeps both messages when continuing an active conversation after sync', async () => {
+			const { world, state, store } = await download(snapshot('complete'))
+			const stop = store.watchSessionFiles(() => {})
+			try {
+				expect((await store.loadInitialSession())?.id).toBe(id)
+				const incoming = snapshot('complete', 'Original', true)
+				world.remote.seedFile(remotePath, incoming)
+				expect((await runSync(world)).completed).toBe(true)
+				expect(world.vault.readTextDirect(path)).toBe(incoming)
+				// The file change should refresh the active chat without opening history.
+				const current = state.loadedActiveSession
+				if (!current) throw new Error('Expected the active conversation')
+				expect(current.subagents.master.timeline.map((m) => m.id)).toEqual([
+					'first',
+					'remote',
+				])
+				current.subagents.master.timeline.push(message('local', 5))
+				current.updatedAt = 5
+				world.clock.advance(2000)
+				await store.persistSession(current)
+				expect((await runSync(world)).completed).toBe(true)
+				const server: unknown = JSON.parse(
+					decoder.decode(world.remote.readBytesDirect(remotePath)),
+				)
+				if (!isSessionFilePayload(server))
+					throw new Error('Invalid remote conversation')
+				expect(
+					server.session.subagents.master.timeline.map((item) => item.id),
+				).toEqual(['first', 'remote', 'local'])
+			} finally {
+				stop()
+			}
+		})
+		it.each(['before', 'after'])(
+			'keeps a live turn intact when local edits are saved %s receiving a remote message',
+			async (saveOrder) => {
+				const { world, state, store, runtimes } = await download(
+					snapshot('missingUpdate'),
+				)
+				const stop = store.watchSessionFiles(() => {})
+				try {
+					const session = await store.loadInitialSession()
+					if (!session) throw new Error('Expected the active conversation')
+					const master = session.subagents.master
+					const runtime = runtimes.get(id)
+					runtime.draft.text = '下一条消息'
+					const turnId = enqueueUserSubmission(runtime, {
+						text: 'local',
+						userContext: [],
+					})
+					const active = claimNextTurn(runtime)
+					if (!active) throw new Error('Expected an active turn')
+					const { signal } = active.abortController
+					master.timeline.push(message('local', 5))
+					session.updatedAt = 5
+					if (saveOrder === 'before') await store.persistSession(session)
+					world.remote.seedFile(
+						remotePath,
+						snapshot('missingUpdate', 'Remote title', true),
+					)
+					expect(await runSync(world)).toMatchObject({
+						completed: true,
+						pendingCount: 0,
+						failedCount: 0,
+					})
+					await store.refreshSessionIds()
+					expect(state.loadedActiveSession).toBe(session)
+					if (saveOrder === 'after') await store.persistSession(session)
+					const reply: AppUIMessage = {
+						...message('reply', 6),
+						role: 'assistant',
+					}
+					master.timeline.push(reply)
+					session.updatedAt = 6
+					await store.persistSession(session)
+					reply.parts = [{ type: 'text', text: '完整回复' }]
+					await store.persistSession(session)
+					expect(state.loadedActiveSession?.subagents.master).toBe(master)
+					expect(runtimes.get(id).scheduler.active).toBe(active)
+					expect(signal.aborted).toBe(false)
+					expect(completeActiveTurn(runtime, turnId, signal)).toBe(true)
+					await store.refreshActiveSession()
+					const expected = [
+						message('first', 2),
+						message('remote', 4),
+						message('local', 5),
+						reply,
+					]
+					expect(state.loadedActiveSession?.subagents.master.timeline).toEqual(
+						expected,
+					)
+					expect(state.sessionIndex.get(id)?.title).toBe('Remote title')
+					expect(runtimes.get(id).draft.text).toBe('下一条消息')
+					expect((await runSync(world)).completed).toBe(true)
+					const server: unknown = JSON.parse(
+						decoder.decode(world.remote.readBytesDirect(remotePath)),
+					)
+					if (!isSessionFilePayload(server))
+						throw new Error('Invalid remote conversation')
+					expect(server.session.subagents.master.timeline).toEqual(expected)
+					expect(server.title).toBe('Remote title')
+					world.remote.clearOps()
+					expect((await runSync(world)).completed).toBe(true)
+					expect(
+						world.remote.ops.filter(
+							(op) => op.op === 'put' && op.path === remotePath,
+						),
+					).toEqual([])
+				} finally {
+					stop()
+				}
+			},
+		)
 	})
 
 	it.each([
@@ -2084,6 +2303,41 @@ describe('Sync engine deterministic simulation (DST)', () => {
 		}
 	})
 
+	it('reuses the delta cursor with an old scan timestamp and after the timestamp is dropped', async () => {
+		const world = createSyncWorld()
+		const path = 'notes/nested/file.md'
+		const remotePath = REMOTE_BASE_DIR + path
+		world.remote.seedFile(remotePath, 'original')
+		expect((await runSync(world)).completed).toBe(true)
+
+		const { value } = await world.storage.traversal.read()
+		const legacyCache = {
+			...value!,
+			lastFullScanAt: Date.now() - 30 * 24 * 60 * 60 * 1000,
+		}
+		await world.storage.traversal.write(legacyCache)
+
+		for (const content of ['updated', 'updated again']) {
+			world.clock.advance(2_000)
+			world.remote.seedFile(remotePath, content)
+			world.remote.clearOps()
+			expect(await runSync(world)).toMatchObject({
+				completed: true,
+				failedCount: 0,
+			})
+			expect(world.vault.readTextDirect(path)).toBe(content)
+			const ops = world.remote.ops
+			expect(ops.some(({ op }) => op === 'delta')).toBe(true)
+			expect(ops.some(({ op }) => op === 'latestDeltaCursor')).toBe(false)
+			expect(
+				ops.filter(({ op, path }) => op === 'propfind' && path !== remotePath),
+			).toEqual([])
+			expect((await world.storage.traversal.read()).value).not.toHaveProperty(
+				'lastFullScanAt',
+			)
+		}
+	})
+
 	it('resumes the saved remote scan after a manual cancellation before the first periodic checkpoint', async () => {
 		const world = createSyncWorld()
 		const folder = '归档 📘'
@@ -2218,18 +2472,46 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			'healthy v3 远端更新 📘',
 		)
 		expect(await world.syncRecord.getRecord(protectedRel)).toBeDefined()
+		expect(injected403Count).toBe(2)
 
-		// Restore permissions on remote: next delta clears protection and converges cleanly
+		// A delta for the protected path already probes it. Don't retry the 403 in this run.
 		world.clock.advance(2_000)
-		world.remote.seedFile(protectedAbs, 'protected content 恢复可读 ✅')
+		world.remote.seedFile(protectedAbs, 'remote edit while locked 🔒')
+		world.remote.clearOps()
+		world.remote.addFault({ op: 'propfind', onCall: 1, error: { status: 403 } })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.remote.ops.filter(({ op }) => op === 'propfind')).toHaveLength(
+			1,
+		)
+		expect(world.vault.readTextDirect(protectedRel)).toBe(
+			'protected content 受限内容 🔒',
+		)
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toMatchObject([{ path: protectedAbs, operation: 'stat' }])
+
+		// Restoring permissions alone does not generate a delta event.
+		world.remote.clearOps()
 		expect((await runSync(world)).completed).toBe(true)
 		expect(world.vault.readTextDirect(protectedRel)).toBe(
-			'protected content 恢复可读 ✅',
+			'remote edit while locked 🔒',
+		)
+		expect(
+			world.remote.ops
+				.filter(({ op }) => op === 'propfind')
+				.map(({ path }) => path),
+		).toEqual([protectedAbs])
+		expect(world.remote.ops.some(({ op }) => op === 'latestDeltaCursor')).toBe(
+			false,
 		)
 		expect(
 			(await world.storage.traversal.read()).value?.unreadablePaths,
 		).toBeUndefined()
 		await assertRecordsHonest(world)
+
+		world.remote.clearOps()
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.remote.ops.some(({ op }) => op === 'propfind')).toBe(false)
 	})
 
 	it('aborts instead of authorizing remote deletion when /delta returns an HTTP 200 HTML error page', async () => {
@@ -2358,6 +2640,26 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				status: 'HTTP/1.1 403 Forbidden',
 			},
 		])
+
+		// A successful stat alone cannot establish that a directory can be listed.
+		world.remote.addFault({ op: 'propfind', onCall: 2, error: { status: 403 } })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(lockedFileRel)).toBe(
+			'protected subtree content 🔒',
+		)
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toMatchObject([
+			{ path: `${REMOTE_BASE_DIR}${lockedDirRel}`, operation: 'list' },
+		])
+
+		expect((await runSync(world)).completed).toBe(true)
+		const { value: restored } = await world.storage.traversal.read()
+		expect(restored?.unreadablePaths).toBeUndefined()
+		expect(restored?.nodes[`${REMOTE_BASE_DIR}${lockedDirRel}/`]).toMatchObject(
+			[{ path: `${REMOTE_BASE_DIR}${lockedFileRel}` }],
+		)
+		await assertRecordsHonest(world)
 	})
 
 	it('keeps a list-unreadable remote directory protected when an unrelated delta triggers parent reconciliation', async () => {
@@ -2408,6 +2710,8 @@ describe('Sync engine deterministic simulation (DST)', () => {
 			return await world.remote.handleRequestUrl(req)
 		}
 
+		const nestedRel = `${lockedDirRel}/sub/remote.md`
+		world.remote.seedFile(`${REMOTE_BASE_DIR}${nestedRel}`, 'nested note')
 		world.remote.forceDeltaResetOnNextCall = true
 		expect(
 			(await runSync(world, { requestUrlHandler: handler })).completed,
@@ -2436,6 +2740,33 @@ describe('Sync engine deterministic simulation (DST)', () => {
 				status: 'HTTP/1.1 403 Forbidden',
 			},
 		])
+		expect(world.vault.readTextDirect(nestedRel)).toBeUndefined()
+
+		// A single 404 during a permission check is not evidence of deletion.
+		world.remote.addFault({ op: 'propfind', onCall: 1, error: { status: 404 } })
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(lockedFileRel)).toBe(protectedContent)
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toMatchObject([
+			{ path: `${REMOTE_BASE_DIR}${lockedDirRel}`, operation: 'list' },
+		])
+
+		world.remote.clearOps()
+		expect((await runSync(world)).completed).toBe(true)
+		expect(world.vault.readTextDirect(nestedRel)).toBe('nested note')
+		expect(
+			world.remote.ops
+				.filter(({ op }) => op === 'propfind')
+				.map(({ path }) => path),
+		).toEqual([
+			`${REMOTE_BASE_DIR}${lockedDirRel}`,
+			`${REMOTE_BASE_DIR}${lockedDirRel}/sub`,
+		])
+		expect(
+			(await world.storage.traversal.read()).value?.unreadablePaths,
+		).toBeUndefined()
+		await assertRecordsHonest(world)
 	})
 
 	it('isolates file/folder type conflicts without clobbering either side while syncing unrelated files', async () => {

@@ -12,7 +12,7 @@ import { normalizeVaultPath } from '~/utils/normalize-vault-path'
 
 import { arrayBufferEquals } from './array-buffer-equals'
 
-type LocalPathListener = (path: string) => void
+type LocalPathListener = (path: string, source?: symbol) => void
 
 const localPathListeners = new Set<LocalPathListener>()
 
@@ -28,10 +28,10 @@ export function onLocalPathChanged(listener: LocalPathListener) {
 	}
 }
 
-export function emitLocalPathChanged(path: string) {
+export function emitLocalPathChanged(path: string, source?: symbol) {
 	const normalizedPath = normalizePath(path).replace(/^\/+/, '')
 	for (const listener of localPathListeners) {
-		listener(normalizedPath)
+		listener(normalizedPath, source)
 	}
 }
 
@@ -149,7 +149,12 @@ export async function writeLocalBinary(
 	emitLocalPathChanged(normalizedPath)
 }
 
-export async function writeLocalText(vault: Vault, path: string, data: string) {
+export async function writeLocalText(
+	vault: Vault,
+	path: string,
+	data: string,
+	source?: symbol,
+) {
 	const normalizedPath = normalizePath(path)
 	if (isAdapterPathNormalized(vault, normalizedPath)) {
 		await vault.adapter.write(normalizedPath, data)
@@ -163,7 +168,7 @@ export async function writeLocalText(vault: Vault, path: string, data: string) {
 			await vault.create(normalizedPath, data)
 		}
 	}
-	emitLocalPathChanged(normalizedPath)
+	emitLocalPathChanged(normalizedPath, source)
 }
 
 async function removeAdapterPath(
@@ -198,8 +203,9 @@ export async function writeLocalTextAtomic(
 	vault: Vault,
 	path: string,
 	data: string,
+	source?: symbol,
 ) {
-	await writeLocalText(vault, normalizePath(path), data)
+	await writeLocalText(vault, normalizePath(path), data, source)
 }
 
 // Visible files follow the host's deletion preference; hidden internal paths

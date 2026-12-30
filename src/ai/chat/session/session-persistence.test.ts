@@ -1,8 +1,10 @@
 import type { UserModelMessage } from 'ai'
 import { describe, expect, it, vi } from 'vitest'
-import type { ChatAgentState, ChatSession } from '~/ai/chat/types'
+import type { ChatSubagentState, ChatSession } from '~/ai/chat/types'
 import type { PersistedChatSession } from '~/migrations/versioned-types'
 import { createEmptyMasterAgent } from '~/ai/chat/messages/ui-message'
+import { getSessionActivityTime } from '~/ai/chat/session/session-schema'
+import { isPersistedChatSession } from '~/migrations/versioned-types/chat-session'
 import { normalizeRehydratedExecution } from '~/ai/chat/session/rehydration-execution'
 import {
 	migrateChatSession,
@@ -492,6 +494,89 @@ describe('chat session persistence', () => {
 		)
 	})
 
+	it('derives history order from known times without migrating or mutating the session', () => {
+		const master = createEmptyMasterAgent(10)
+		const stored = {
+			schemaVersion: 2,
+			id: 'no-messages',
+			subagents: { master },
+		}
+		const current = migrateChatSession(stored)
+		expect(current.changed).toBe(false)
+		expect(current.session).toEqual(stored)
+		expect(getSessionActivityTime(current.session)).toBe(10)
+		const session = { ...current.session, createdAt: 20 }
+		expect(getSessionActivityTime(session)).toBe(20)
+		master.timeline.push(
+			{ id: 'dated', role: 'user', parts: [], metadata: { createdAt: 30 } },
+			{ id: 'undated', role: 'assistant', parts: [] },
+		)
+		expect(getSessionActivityTime(session)).toBe(30)
+		expect(getSessionActivityTime({ ...session, updatedAt: 0 })).toBe(0)
+		expect(session).not.toHaveProperty('updatedAt')
+	})
+
+	it('accepts undated history but still validates child tasks and message metadata', () => {
+		const master = { ...createEmptyMasterAgent(1), createdAt: null }
+		const session = {
+			schemaVersion: 2 as const,
+			id: 'undated',
+			updatedAt: null,
+			subagents: { master },
+		}
+		expect(isPersistedChatSession(session)).toBe(true)
+		expect(getSessionActivityTime(session)).toBeNull()
+		expect(isPersistedChatSession({ ...session, createdAt: 'now' })).toBe(false)
+		expect(
+			isPersistedChatSession({
+				...session,
+				subagents: {
+					master: {
+						...master,
+						subagents: {
+							child: { ...master, id: 'child', createdAt: undefined },
+						},
+					},
+				},
+			}),
+		).toBe(false)
+		expect(
+			isPersistedChatSession({
+				...session,
+				subagents: {
+					master: {
+						...master,
+						timeline: [{ id: 'bad', role: 'user', parts: [], metadata: {} }],
+					},
+				},
+			}),
+		).toBe(false)
+	})
+
+	it('recovers the last message time across empty trailing fragments', () => {
+		const { session } = migrateChatSession({
+			id: 'fragments',
+			createdAt: 10,
+			activeFragmentId: 'empty',
+			fragments: [
+				{
+					id: 'first',
+					createdAt: 10,
+					updatedAt: 20,
+					messages: [
+						{
+							id: 'msg',
+							createdAt: 20,
+							message: { role: 'user', content: 'Hello' },
+						},
+					],
+				},
+				{ id: 'empty', createdAt: 30, updatedAt: 30, messages: [] },
+			],
+		})
+		expect(session.updatedAt).toBe(20)
+	})
+
 	it('migrates unversioned fragments and is idempotent', () => {
 		const v162: FragmentSession & {
 			permissions: { allow: Array<{ operation: string; path: string }> }
@@ -563,7 +648,7 @@ describe('chat session persistence', () => {
 				},
 			],
 		}
-		const child: ChatAgentState = {
+		const child: ChatSubagentState = {
 			...createEmptyMasterAgent(2),
 			id: 'neutral-child',
 			type: 'explorer',
