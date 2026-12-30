@@ -2,45 +2,22 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
-## [1.7.0] - 2026-12-30
+## [1.7.1] - 2026-12-30
 
-- 增强同步安全性：引入远程 ETag 校验与冲突检测，防止覆盖本地最新编辑，并支持 HTTP 412 错误后重新规划任务。 (Enhance sync security: introduce remote ETag verification and conflict detection to prevent overwriting local edits, supporting task replanning on HTTP 412 errors.)
-- 新增冲突解决机制：提供交互式冲突解决器，支持按文件类型合并，并保留冲突的库版本。 (Add conflict resolution: introduce an interactive conflict resolver, support merging by file type, and preserve conflicting vault versions.)
-- 优化同步性能与逻辑：支持本地文件移动同步为远程 MOVE 操作，改进 WebDAV 遍历与增量恢复，并在检测变更时同时对比文件大小与修改时间。 (Optimize sync performance and logic: sync local moves as remote MOVE operations, improve WebDAV traversal and delta recovery, and compare both file size and mtime for change detection.)
-- 增强合并能力：将 Diff3 合并扩展至源码与文档文件，并在 Canvas 合并时保持节点堆叠顺序。 (Enhance merging capabilities: extend Diff3 merging to source and document files, and preserve node stacking order in Canvas merges.)
-- 升级聊天会话系统：重构会话存储至 v2 版本，支持文件版本化与旧版数据迁移，并优化了 Chatbox 运行时与消息类型。 (Upgrade chat session system: refactor storage to v2, support file versioning and legacy migration, and optimize Chatbox runtime and message types.)
-- 改进 Nutstore AI 体验：新增每月积分领取功能，重新设计模型列表视图，并优化了提供商预设的加载方式。 (Improve Nutstore AI experience: add monthly credit claims, redesign the model list view, and optimize provider preset loading.)
-- 提升基础架构安全性：采用 UUID v7 生成 ID，引入设备凭据登录 WebDAV，并加强了 Agent 文件系统的写入与补丁安全性。 (Improve infrastructure security: adopt UUID v7 for IDs, use device credentials for WebDAV sign-in, and harden Agent filesystem writes and patching.)
-- 新增系统功能：添加应用诊断工具、每应用权限控制，以及 @nutstore/lsm 线性状态机软件包。 (Add system features: introduce app diagnostics, per-app permissions, and the @nutstore/lsm linear state machine package.)
-- 修复与优化：修复了无斜杠 gitignore 模式匹配、UTF-8 BOM 保留、ZIP 文件识别以及同步进度显示等多个问题。 (Fixes and optimizations: resolved issues with slashless gitignore patterns, UTF-8 BOM preservation, ZIP file identification, and sync progress display.)
-
-
-## [1.7.0] - 2026-12-29
-
-- 保护同步下载计划
-后的本地编辑，防止数据覆盖 | Protect local edits made after sync downloads are planned.
-- 在合并中保留 UTF-8 BOM，并对二进制文件进行逐字节对比 | Preserve UTF-8 BOMs in merges and compare binary files byte-for-byte.
-- 将 Diff3 合并功能扩展至源码及文档文件 | Extend Diff3 merging to source and document files.
-- 移除 Agent Bash 中的 zip 和 unzip 命令以精简工具集 | Remove zip and unzip commands from agent Bash.
-- 增强同步安全性：在写入下载、上传更新或执行移动操作前严格验证远程 ETag，并在 HTTP 412 冲突时重新规划 | Strengthen sync safety: verify remote ETags before writing downloads, uploads, or moves, and replan on HTTP 412.
-- 优化 Canvas 合并：确保插入节点的堆叠顺序正确 | Fix: preserve inserted node stacking order in Canvas merges.
-- 新增坚果云 AI 每月额度领取功能 | Add monthly Nutstore AI credit claims.
-- 重构聊天会话存储至 v2 版本，支持会话文件版本控制并迁移旧版数据 | Refactor chat sessions to v2 storage with versioning and legacy data migration.
-- 引入应用诊断功能及分应用权限管理 | Add app diagnostics and per-app permissions.
-- 提升 Agent 文件系统写入、补丁处理及虚拟环境临时文件处理的安全性 | Make agent filesystem writes, patches, and temporary file handling safer.
-- 新增交互式冲突解决器，并在同步规划中检测版本冲突 | Add an interactive conflict resolver and detect release conflicts during sync planning.
-- 支持按文件类型合并，并保留冲突的库版本 | Support merging by file type and preserve conflicting vault versions.
-- 强化 WebDAV 遍历、重试机制及增量恢复能力 | Harden WebDAV traversal, retries, and delta recovery.
-- 支持使用设备凭据登录坚果云 WebDAV | Use device credentials for Nutstore WebDAV sign-in.
-- 迁移设备设置，并将同步设置保留在本地 | Migrate device settings and keep sync settings local.
-- 在库中持久化本地对象与同步基准线 | Persist local objects and sync baselines in the vault.
-- 新增 `@nutstore/lsm` 线性状态机软件包 | Add @nutstore/lsm linear state machine package.
-- 改进同步检测：比较修改时间的同时对比文件大小 | Compare file size alongside mtime when detecting sync changes.
-- 优化 `.gitignore` 匹配逻辑，支持无斜杠模式匹配叶节点 | Match slashless gitignore patterns against leaf segment only.
-- 支持将本地文件移动同步为单个远程 MOVE 操作 | Sync local file moves as a single remote MOVE.
-- 重新设计坚果云 AI 概览页的模型列表 | Redesign Nutstore AI overview model list.
-- 确保后台同步运行时保留手动同步的进度状态 | Preserve manual sync progress during background sync.
-- 优化内部架构：引入 UUID v7 ID、延迟加载服务商预设、精简 Chatbox 运行时及消息类型 | Refactor: use UUID v7, load provider presets lazily, and streamline Chatbox runtime/message types.
+- 最低支持的 Obsidian 版本提升至 1.11.4。 | The plugin now requires Obsidian 1.11.4 or later.
+- 同步时保护下载计划生成后的本地编辑。写入下载内容、上传更新或移动文件前会校验远程 ETag，遇到 HTTP 412 时重新规划同步任务。 | Sync protects local edits made after downloads are scheduled. It checks remote ETags before applying downloads, uploading changes, or moving files and replans sync on HTTP 412.
+- 同步规划时检测版本冲突，支持在交互式界面中选择处理方式，按文件类型合并或保留冲突版本。 | Sync detects version conflicts during planning. The interactive resolver lets you merge files by type or keep conflicting versions.
+- 将 Diff3 合并扩展到源码和文档文件，合并时保留 UTF-8 BOM，并保持 Canvas 新增节点的堆叠顺序。二进制文件按字节比较。 | Diff3 merging now covers source code and documents. Merges preserve UTF-8 BOMs and the stacking order of newly inserted Canvas nodes. Binary files are compared byte for byte.
+- 改进 WebDAV 目录遍历、重试和增量同步恢复，取消每日远程目录全量扫描，并在同步时重新检查此前无法读取的路径。 | Improved WebDAV traversal, retries, and recovery during incremental sync. Sync now rechecks previously unreadable paths and skips daily full scans of remote directories.
+- 使用单次远程 `MOVE` 操作同步本地文件移动，检测文件变更时同时比较大小和修改时间。 | Local file moves now sync with a single remote `MOVE` request. Change detection checks both file size and modification time.
+- 修复不含斜杠的 `.gitignore` 规则，使其只匹配路径的最后一段。 | Fixed slashless `.gitignore` patterns to match only the last path component.
+- 后台同步不再覆盖手动同步的进度显示。 | Background sync no longer overwrites the progress shown for manual sync.
+- 坚果云 WebDAV 改用设备凭据登录。迁移设备设置后，同步设置仅保存在本机，本地对象和同步基线保存在笔记库中。 | Nutstore WebDAV now uses device credentials. Device settings are migrated, sync settings stay on the device, and local objects and sync baselines are stored in the vault.
+- 坚果云 AI 支持每月领取额度，重新设计了概览页的模型列表，并按需加载服务商预设。 | Nutstore AI now offers monthly credit claims and a redesigned model list on the overview page. Provider presets load on demand.
+- 聊天会话改用 v2 存储，支持会话文件版本管理和旧数据迁移。导出聊天记录时会跳过缺失的时间戳。 | Chat sessions now use v2 storage with versioned files and migration of legacy sessions. Chat exports omit missing timestamps.
+- 新增应用诊断工具，支持为每个应用单独设置权限。 | Added app diagnostics and per-app permission controls.
+- 加强 Agent 写入文件、应用补丁和处理临时文件时的安全性。Agent Bash 移除了 `zip` 和 `unzip` 命令，识别 ZIP 文件时无需读取压缩包内的条目。 | Made Agent file writes, patching, and temporary file handling safer. Agent Bash removed the `zip` and `unzip` commands and now identifies ZIP files without reading archive entries.
+- 改用 UUID v7 生成标识符，精简 Chatbox 运行时和消息类型，并新增 `@nutstore/lsm` 线性状态机包。 | Switched to UUID v7 identifiers, simplified the Chatbox runtime and message types, and added the `@nutstore/lsm` linear state machine package.
 
 
 ## [1.6.2] - 2026-11-17
