@@ -2,6 +2,19 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- 增强同步安全性：引入远程 ETag 校验与冲突检测，防止覆盖本地最新编辑，并支持 HTTP 412 错误后重新规划任务。 (Enhance sync security: introduce remote ETag verification and conflict detection to prevent overwriting local edits, supporting task replanning on HTTP 412 errors.)
+- 新增冲突解决机制：提供交互式冲突解决器，支持按文件类型合并，并保留冲突的库版本。 (Add conflict resolution: introduce an interactive conflict resolver, support merging by file type, and preserve conflicting vault versions.)
+- 优化同步性能与逻辑：支持本地文件移动同步为远程 MOVE 操作，改进 WebDAV 遍历与增量恢复，并在检测变更时同时对比文件大小与修改时间。 (Optimize sync performance and logic: sync local moves as remote MOVE operations, improve WebDAV traversal and delta recovery, and compare both file size and mtime for change detection.)
+- 增强合并能力：将 Diff3 合并扩展至源码与文档文件，并在 Canvas 合并时保持节点堆叠顺序。 (Enhance merging capabilities: extend Diff3 merging to source and document files, and preserve node stacking order in Canvas merges.)
+- 升级聊天会话系统：重构会话存储至 v2 版本，支持文件版本化与旧版数据迁移，并优化了 Chatbox 运行时与消息类型。 (Upgrade chat session system: refactor storage to v2, support file versioning and legacy migration, and optimize Chatbox runtime and message types.)
+- 改进 Nutstore AI 体验：新增每月积分领取功能，重新设计模型列表视图，并优化了提供商预设的加载方式。 (Improve Nutstore AI experience: add monthly credit claims, redesign the model list view, and optimize provider preset loading.)
+- 提升基础架构安全性：采用 UUID v7 生成 ID，引入设备凭据登录 WebDAV，并加强了 Agent 文件系统的写入与补丁安全性。 (Improve infrastructure security: adopt UUID v7 for IDs, use device credentials for WebDAV sign-in, and harden Agent filesystem writes and patching.)
+- 新增系统功能：添加应用诊断工具、每应用权限控制，以及 @nutstore/lsm 线性状态机软件包。 (Add system features: introduce app diagnostics, per-app permissions, and the @nutstore/lsm linear state machine package.)
+- 修复与优化：修复了无斜杠 gitignore 模式匹配、UTF-8 BOM 保留、ZIP 文件识别以及同步进度显示等多个问题。 (Fixes and optimizations: resolved issues with slashless gitignore patterns, UTF-8 BOM preservation, ZIP file identification, and sync progress display.)
+
+
 ## [1.7.0] - 2026-12-29
 
 - 保护同步下载计划
