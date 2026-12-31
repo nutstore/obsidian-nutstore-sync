@@ -108,7 +108,12 @@ export interface SyncStartResult {
 
 const REMOTE_RATE_LIMIT_COOLDOWN_MS = 60_000
 const SYNC_503_RETRY_DELAY_MS = 60_000
-const MAX_503_RETRIES = 3
+/**
+ * Intentional: Nutstore rate limits use a 30-minute sliding window, so a 503
+ * can clear at an unpredictable time. Do not cap task-level 503 retries; keep
+ * waiting and retrying until the request succeeds or the user cancels.
+ */
+const MAX_503_RETRIES = Number.POSITIVE_INFINITY
 
 const LOCAL_TRAVERSAL_OPTIONS: Record<
 	SyncStartMode,
@@ -1056,8 +1061,9 @@ export class NutstoreSync {
 	}
 
 	/**
-	 * Retries transient 503 task failures with the shared backoff policy while
-	 * preserving the original failure result once retries are exhausted.
+	 * Retries transient 503 task failures with the shared backoff policy.
+	 * 503 retries are intentionally unbounded because Nutstore's 30-minute
+	 * sliding-window rate limit can recover at any time.
 	 */
 	private async executeWithRetry(task: BaseTask): Promise<TaskResult> {
 		try {
@@ -1087,7 +1093,7 @@ export class NutstoreSync {
 					is503Result: (result) => !result.success && is503Error(result.error),
 					signal: this.signal,
 					initialDelayMs: SYNC_503_RETRY_DELAY_MS,
-					maxDelayMs: 5 * 60_000,
+					maxDelayMs: SYNC_503_RETRY_DELAY_MS,
 					maxAttempts: MAX_503_RETRIES,
 					onRetry: (attempt, delayMs) => {
 						this.logger.warn(
