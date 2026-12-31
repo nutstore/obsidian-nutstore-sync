@@ -147,6 +147,21 @@ function extractNextLink(linkHeader: string): string | null {
 	return matches ? matches[1] : null
 }
 
+export function resolveDavNextPage(link: string, currentUrl: string): string {
+	const current = new URL(currentUrl)
+	const next = new URL(link, current)
+	if (next.origin !== current.origin) {
+		throw new Error('Untrusted pagination Link origin')
+	}
+
+	// Nutstore escapes the already encoded DAV path again in rel="next".
+	// Verified live: a space becomes %2520 and a literal "%20" becomes %252520.
+	// Decode the pathname once, as in 1.6.2, or page two can return 404.
+	// A query-only link inherits the request path. Never decode it or the mk cursor.
+	if (!link.startsWith('?')) next.pathname = decodeURI(next.pathname)
+	return next.href
+}
+
 function pickOkPropstat(
 	propstat: PropfindPropstat | PropfindPropstat[] | undefined,
 ): PropfindProp | null {
@@ -428,16 +443,11 @@ export async function getDirectoryContents(
 		if (!nextLink) {
 			break
 		}
-		const nextUrl = new URL(nextLink, currentUrl)
-		if (nextUrl.origin !== davUrl.origin) {
-			throw new Error('Untrusted pagination Link origin')
-		}
-		if (seenPageUrls.has(nextUrl.href)) {
+		currentUrl = resolveDavNextPage(nextLink, currentUrl)
+		if (seenPageUrls.has(currentUrl)) {
 			throw new Error('Pagination Link cycle detected')
 		}
-		seenPageUrls.add(nextUrl.href)
-		// Forward the server pagination URL verbatim so escaped markers (`%25`, `%23`) stay intact.
-		currentUrl = nextUrl.href
+		seenPageUrls.add(currentUrl)
 	}
 
 	return contents
