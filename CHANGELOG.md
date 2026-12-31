@@ -2,6 +2,13 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- 修复关闭聊天框时未卸载历史记录 Portal 的问题 / Fix: unmount closed chatbox history portal
+- 移除仅适配器统计模式并拆分本地文件辅助函数 / Fix: remove adapterOnly stat mode and split local file helpers
+- 新增本地稳定性故障诊断功能 / Feat: add local stability failure diagnostics
+
+
 ## [1.7.3] - 2026-12-31
 
 - 在同步界面显示 Retry-After 等待倒计时；针对 503 错误遵循 Retry-After 指令并每分钟无限次重试。 / Show Retry-After wait countdown in sync UI; honor Retry-After on 503 retries and retry indefinitely every minute.
