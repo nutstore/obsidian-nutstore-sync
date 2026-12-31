@@ -2,7 +2,7 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
-## [Unreleased]
+## [1.7.3] - 2026-12-31
 
 - 在同步界面显示 Retry-After 等待倒计时；针对 503 错误遵循 Retry-After 指令并每分钟无限次重试。 / Show Retry-After wait countdown in sync UI; honor Retry-After on 503 retries and retry indefinitely every minute.
 - 在设置界面显示迁移进度，并修复在重新渲染后隐藏进度的问题。 / Show migration progress in settings and fix the issue of progress hiding after rerender.
