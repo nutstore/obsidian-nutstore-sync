@@ -100,7 +100,9 @@ function parseRawEntries(rawDelta: unknown): RawDeltaEntry[] {
 		throw new Error('Invalid delta XML response: invalid <delta>')
 	}
 	const rawEntry = (rawDelta as { entry?: unknown }).entry
-	if (rawEntry === undefined) return []
+	if (rawEntry === undefined) {
+		throw new Error('Invalid delta XML response: missing <entry>')
+	}
 	const entries = Array.isArray(rawEntry) ? rawEntry : [rawEntry]
 	return entries.map((entry, index) => {
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {

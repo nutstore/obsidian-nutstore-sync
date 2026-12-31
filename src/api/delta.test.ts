@@ -36,6 +36,11 @@ describe('parseDeltaXml', () => {
 	})
 
 	it.each([
+		[
+			'non-empty delta without entry',
+			'<s:delta><s:unexpected>value</s:unexpected></s:delta>',
+			/missing <entry>/,
+		],
 		['empty entry element', '<s:delta><s:entry/></s:delta>', /missing fields/],
 		[
 			'missing path',
