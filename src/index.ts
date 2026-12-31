@@ -14,7 +14,6 @@ import type {
 	NutstoreSyncSettings,
 } from '~/settings/types'
 import { registerChatboxAiIcon } from './assets/icons/obsidian-nutstore-ai-icon'
-import { observeMigrations } from './components/MigrationProgressModal'
 import i18n from './i18n'
 import { AiModule } from './modules/ai-module'
 import { ModuleState } from './modules/lifecycle'
@@ -44,24 +43,28 @@ export default class NutstorePlugin extends Plugin {
 	public readonly ai = new AiModule(this)
 	private lifecycle: 'loading' | 'ready' | 'unloaded' = 'unloaded'
 
+	get isReady() {
+		return this.lifecycle === 'ready'
+	}
+
 	async onload() {
 		this.lifecycle = 'loading'
 		this.loggerService.onload()
-		this.register(observeMigrations(this.app))
+		this.settingTab = new NutstoreSettingTab(this.app, this)
+		this.addSettingTab(this.settingTab)
 		await this.migrationService.onload()
 		await this.settingsService.onload()
 		if (this.lifecycle !== 'loading') return
 		await this.i18nService.onload()
 		if (this.lifecycle !== 'loading') return
 		registerChatboxAiIcon()
-		this.settingTab = new NutstoreSettingTab(this.app, this)
 		this.lifecycle = 'ready'
+		await this.settingTab.rerenderIfVisible()
 		await this.applySettings()
 		if (this.lifecycle !== 'ready') return
 		this.sync.registerViews()
 		this.ai.registerViews()
 		this.protocolService.onload()
-		this.addSettingTab(this.settingTab)
 	}
 
 	/** Every settings writer reconciles the same two module lifetimes. */

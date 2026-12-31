@@ -13,6 +13,7 @@ import {
 	onSyncError,
 	onSyncPreparationProgress,
 	onSyncProgress,
+	onSyncRetryWait,
 	type SyncPreparationProgress,
 } from '../events'
 import i18n from '../i18n'
@@ -72,6 +73,8 @@ export interface SyncRunSnapshot {
 	current: SyncTaskRef | null
 	currentInFlight: boolean
 	hasLargeUploads?: boolean
+	/** Absolute deadline while waiting for a server-provided Retry-After. */
+	retryAt?: number
 	failedCount: number
 	pendingCount?: number
 	scanIssues: readonly ScanIssue[]
@@ -148,7 +151,16 @@ export class ProgressService extends BaseService {
 			}),
 			onSyncPreparationProgress().subscribe((preparation) => {
 				if (this.run && isSyncRunActive(this.run.status)) {
-					this.patch({ preparation })
+					const retryAt =
+						preparation.traversal?.phase === 'retrying'
+							? preparation.traversal.retryAt
+							: undefined
+					this.patch({ preparation, retryAt })
+				}
+			}),
+			onSyncRetryWait().subscribe(({ retryAt }) => {
+				if (this.run && isSyncRunActive(this.run.status)) {
+					this.patch({ retryAt: retryAt ?? undefined })
 				}
 			}),
 			onStartSync().subscribe(() => {
@@ -217,6 +229,7 @@ export class ProgressService extends BaseService {
 					current: p.running ? toRef(p.running) : run.current,
 					currentInFlight: p.running !== null,
 					hasLargeUploads: p.hasLargeUploads ?? run.hasLargeUploads,
+					...(p.finished ? { retryAt: undefined } : {}),
 				})
 			}),
 		]
@@ -235,6 +248,7 @@ export class ProgressService extends BaseService {
 			...outcome,
 			preparation: null,
 			currentInFlight: false,
+			retryAt: undefined,
 			endedAt: Date.now(),
 		})
 		return true

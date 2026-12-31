@@ -34,7 +34,10 @@ import {
 } from '~/utils/nutstore-endpoints'
 import requestUrl from '~/utils/request-url'
 import { RequestUrlError } from '~/utils/request-url-error'
-import { retryWith503Backoff } from '~/utils/retry-503'
+import {
+	retryWith503Backoff,
+	type Retry503DelaySource,
+} from '~/utils/retry-503'
 import { xmlTextValue } from '~/utils/xml-text-value'
 
 interface PropfindProp {
@@ -145,6 +148,21 @@ function extractNextLink(linkHeader: string): string | null {
 		/<([^>]+)>;\s*[^,]*\brel=(?:"[^"]*\bnext\b[^"]*"|next(?=\s*(?:;|,|$)))/i,
 	)
 	return matches ? matches[1] : null
+}
+
+export function resolveDavNextPage(link: string, currentUrl: string): string {
+	const current = new URL(currentUrl)
+	const next = new URL(link, current)
+	if (next.origin !== current.origin) {
+		throw new Error('Untrusted pagination Link origin')
+	}
+
+	// Nutstore escapes the already encoded DAV path again in rel="next".
+	// Verified live: a space becomes %2520 and a literal "%20" becomes %252520.
+	// Decode the pathname once, as in 1.6.2, or page two can return 404.
+	// A query-only link inherits the request path. Never decode it or the mk cursor.
+	if (!link.startsWith('?')) next.pathname = decodeURI(next.pathname)
+	return next.href
 }
 
 function pickOkPropstat(
@@ -320,12 +338,18 @@ export function parsePropfindXml(
 		.items
 }
 
+type OnRetry = (
+	attempt: number,
+	delayMs: number,
+	source: Retry503DelaySource,
+) => void
+
 function requestPropfind(
 	url: string,
 	token: string,
 	depth: '0' | '1',
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	maxAttempts?: number,
 	signal?: AbortSignal,
 ) {
@@ -353,7 +377,7 @@ async function getDirectoryPage(
 	serverBase: string,
 	token: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	maxAttempts?: number,
 	signal?: AbortSignal,
 ) {
@@ -380,7 +404,7 @@ export async function getDirectoryContents(
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	onUnreadableItem?: (item: UnreadablePropfindItem) => void,
 	signal?: AbortSignal,
 ): Promise<FileStat[]> {
@@ -428,16 +452,11 @@ export async function getDirectoryContents(
 		if (!nextLink) {
 			break
 		}
-		const nextUrl = new URL(nextLink, currentUrl)
-		if (nextUrl.origin !== davUrl.origin) {
-			throw new Error('Untrusted pagination Link origin')
-		}
-		if (seenPageUrls.has(nextUrl.href)) {
+		currentUrl = resolveDavNextPage(nextLink, currentUrl)
+		if (seenPageUrls.has(currentUrl)) {
 			throw new Error('Pagination Link cycle detected')
 		}
-		seenPageUrls.add(nextUrl.href)
-		// Forward the server pagination URL verbatim so escaped markers (`%25`, `%23`) stay intact.
-		currentUrl = nextUrl.href
+		seenPageUrls.add(currentUrl)
 	}
 
 	return contents
@@ -448,7 +467,7 @@ export async function tryGetDirectoryFileStats(
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	signal?: AbortSignal,
 ) {
 	try {
@@ -506,7 +525,7 @@ export async function statRemotePath(
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	signal?: AbortSignal,
 ): Promise<RemoteStatResult> {
 	const davEndpoint = getNutstoreDavEndpoint(settings)
@@ -529,17 +548,32 @@ export async function statRemotePath(
 			response.text,
 			serverBase,
 		)
-		const matched =
-			entries.find(
-				(entry) => normalizeCanonicalPath(entry.filename) === canonicalTarget,
-			) ?? entries[0]
+		const matched = entries.find(
+			(entry) => normalizeCanonicalPath(entry.filename) === canonicalTarget,
+		)
 		if (!matched) {
-			const failed =
-				unreadable.find(
-					(entry) => normalizeCanonicalPath(entry.path) === canonicalTarget,
-				) ?? unreadable[0]
-			if (failed && (!failed.status || !/\b404\b/.test(failed.status))) {
-				return { status: 'unreadable', statusText: failed.status }
+			const failed = unreadable.find(
+				(entry) => normalizeCanonicalPath(entry.path) === canonicalTarget,
+			)
+			if (entries.length > 0) {
+				throw new Error(
+					`PROPFIND response path mismatch: expected ${canonicalTarget}, got ${entries
+						.map((entry) => entry.filename)
+						.join(', ')}`,
+				)
+			}
+			if (failed) {
+				if (!failed.status || !/\b404\b/.test(failed.status)) {
+					return { status: 'unreadable', statusText: failed.status }
+				}
+				return { status: 'not-found' }
+			}
+			if (unreadable.length > 0) {
+				throw new Error(
+					`PROPFIND response path mismatch: expected ${canonicalTarget}, got ${unreadable
+						.map((entry) => entry.path)
+						.join(', ')}`,
+				)
 			}
 			return { status: 'not-found' }
 		}

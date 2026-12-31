@@ -27,6 +27,7 @@ import AIPreferencesSettings from './ai/preferences'
 import AISettings from './ai/settings'
 import SkillsSettingsSection from './ai/skills'
 import SubagentSettingsSection from './ai/subagents'
+import MigrationProgressSettings from './migration-progress'
 import ModuleSettings from './module'
 import BaseSettings from './settings.base'
 import AccountSettings from './sync/account'
@@ -234,6 +235,7 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	subagentSettings: SubagentSettingsSection
 	skillSettings: SkillsSettingsSection
 	syncBackupReminderSettings: SyncBackupReminderSettings
+	private readonly migrationProgress: MigrationProgressSettings
 	private tabBarEl: HTMLElement
 	private activeTab: SettingsTabKey = 'sync'
 	private readonly tabSections: Record<SettingsTabKey, BaseSettings[]>
@@ -260,6 +262,10 @@ export class NutstoreSettingTab extends PluginSettingTab {
 		super(app, plugin)
 		this.plugin = plugin
 		this.tabBarEl = this.containerEl.createDiv()
+		this.migrationProgress = new MigrationProgressSettings(
+			this.containerEl.createDiv(),
+		)
+		this.migrationProgress.containerEl.hide()
 		const syncBackupReminderContainerEl = this.containerEl.createDiv()
 		this.syncBackupReminderSettings = new SyncBackupReminderSettings(
 			this.app,
@@ -395,38 +401,38 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	// Keep every section searchable, including inactive tabs. Visual visibility
 	// belongs to our panels; definition.visible would also remove search entries.
 	getSettingDefinitions(): SettingDefinitionItem[] {
+		if (!this.plugin.isReady) {
+			this.definitionTargets.clear()
+			this.showMigrationProgress()
+			return [
+				this.createNavDefinition(),
+				{
+					type: 'group',
+					id: 'ns-settings-migration',
+					cls: 'ns-settings-section',
+					items: [
+						{
+							name: i18n.t('migration.title'),
+							searchable: false,
+							aliases: [],
+							render: (setting) => {
+								setting.settingEl.empty()
+								setting.settingEl.removeClass('setting-item')
+								setting.settingEl.appendChild(
+									this.migrationProgress.containerEl,
+								)
+							},
+						},
+					],
+				},
+			]
+		}
+		this.hideMigrationProgress()
 		this.definitionTargets.clear()
 		this.renderTabBar()
 		// Host reconciles group siblings; keep tab navigation in its own stable
 		// group so toggling modules never tears down or reorders the tab bar.
-		const definitions: SettingDefinitionItem[] = [
-			{
-				type: 'group',
-				cls: 'ns-settings-nav',
-				items: [
-					{
-						name: '',
-						searchable: false,
-						aliases: [],
-						render: (setting, group) => {
-							if (requireApiVersion('1.13.0')) {
-								const groupEl =
-									group.listEl.closest<HTMLElement>('.ns-settings-nav')
-								if (groupEl) {
-									group.listEl.hide()
-									if (groupEl.firstElementChild !== this.tabBarEl) {
-										groupEl.prepend(this.tabBarEl)
-									}
-									this.renderTabBar()
-								}
-							}
-							setting.settingEl.empty()
-							setting.settingEl.removeClass('setting-item')
-						},
-					},
-				],
-			},
-		]
+		const definitions: SettingDefinitionItem[] = [this.createNavDefinition()]
 		for (const tab of SETTINGS_TABS) {
 			const visibleSections = this.visibleSections(tab.key)
 			for (const section of visibleSections) {
@@ -482,6 +488,36 @@ export class NutstoreSettingTab extends PluginSettingTab {
 		return definitions
 	}
 
+	private createNavDefinition(): SettingDefinitionItem {
+		return {
+			type: 'group',
+			id: 'ns-settings-nav',
+			cls: 'ns-settings-nav',
+			items: [
+				{
+					name: '',
+					searchable: false,
+					aliases: [],
+					render: (setting, group) => {
+						if (requireApiVersion('1.13.0')) {
+							const groupEl =
+								group.listEl.closest<HTMLElement>('.ns-settings-nav')
+							if (groupEl) {
+								group.listEl.hide()
+								if (groupEl.firstElementChild !== this.tabBarEl) {
+									groupEl.prepend(this.tabBarEl)
+								}
+								if (this.plugin.isReady) this.renderTabBar()
+							}
+						}
+						setting.settingEl.empty()
+						setting.settingEl.removeClass('setting-item')
+					},
+				},
+			],
+		}
+	}
+
 	// Obsidian 1.13 calls this host hook before scrolling to a search result,
 	// including on touch devices where no focus event follows. It is not yet
 	// declared in the public typings; keep the integration confined here.
@@ -509,8 +545,26 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	}
 
 	display() {
+		if (!this.plugin.isReady) {
+			this.showMigrationProgress()
+			return
+		}
+		this.hideMigrationProgress()
 		this.renderTabBar()
 		void this.renderActiveTabContent()
+	}
+
+	private showMigrationProgress() {
+		this.tabBarEl.hide()
+		for (const sections of Object.values(this.tabSections)) {
+			for (const section of sections) section.containerEl.hide()
+		}
+		this.migrationProgress.containerEl.show()
+	}
+
+	private hideMigrationProgress() {
+		this.migrationProgress.containerEl.hide()
+		this.tabBarEl.show()
 	}
 
 	private visibleSections(tab: SettingsTabKey) {
@@ -591,6 +645,11 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	}
 
 	isVisible() {
+		if (
+			this.migrationProgress.containerEl.isConnected &&
+			this.migrationProgress.containerEl.offsetParent !== null
+		)
+			return true
 		return Object.values(this.tabSections)
 			.flat()
 			.some(
@@ -607,6 +666,11 @@ export class NutstoreSettingTab extends PluginSettingTab {
 			return
 		}
 		if (this.isVisible()) {
+			if (!this.plugin.isReady) {
+				this.showMigrationProgress()
+				return
+			}
+			this.hideMigrationProgress()
 			this.renderTabBar()
 			await this.renderActiveTabContent()
 		}
@@ -617,6 +681,7 @@ export class NutstoreSettingTab extends PluginSettingTab {
 	}
 
 	unload() {
+		this.migrationProgress.dispose()
 		for (const subscription of this.subscriptions) {
 			subscription.unsubscribe()
 		}

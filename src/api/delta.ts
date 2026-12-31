@@ -53,9 +53,15 @@ interface RawDeltaResponse {
 		  }
 }
 
-function toBoolean(value: unknown): boolean {
-	if (typeof value === 'string') return value.trim() === 'true'
-	return value === true
+function parseBoolean(value: unknown, field: 'reset' | 'hasMore'): boolean {
+	if (value === undefined || value === null || value === '') return false
+	if (typeof value === 'boolean') return value
+	if (typeof value === 'string') {
+		const normalized = value.trim()
+		if (normalized === 'true') return true
+		if (normalized === 'false') return false
+	}
+	throw new Error(`Invalid delta response: invalid ${field}`)
 }
 
 function parseRequiredBoolean(
@@ -100,7 +106,9 @@ function parseRawEntries(rawDelta: unknown): RawDeltaEntry[] {
 		throw new Error('Invalid delta XML response: invalid <delta>')
 	}
 	const rawEntry = (rawDelta as { entry?: unknown }).entry
-	if (rawEntry === undefined) return []
+	if (rawEntry === undefined) {
+		throw new Error('Invalid delta XML response: missing <entry>')
+	}
 	const entries = Array.isArray(rawEntry) ? rawEntry : [rawEntry]
 	return entries.map((entry, index) => {
 		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -155,9 +163,9 @@ export function parseDeltaXml(xmlText: string): { response: DeltaResponse } {
 
 	return {
 		response: {
-			reset: toBoolean(raw.reset),
+			reset: parseBoolean(raw.reset, 'reset'),
 			cursor: xmlTextValue(raw.cursor).trim(),
-			hasMore: toBoolean(raw.hasMore),
+			hasMore: parseBoolean(raw.hasMore, 'hasMore'),
 			delta: {
 				entry: entries,
 			},

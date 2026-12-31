@@ -5,9 +5,10 @@ import {
 	onPreparingSync,
 	onStartSync,
 	onSyncCancelled,
-	onSyncPreparationProgress,
 	onSyncError,
+	onSyncPreparationProgress,
 	onSyncProgress,
+	onSyncRetryWait,
 } from '~/events'
 import i18n from '~/i18n'
 import { is503Error } from '~/utils/is-503-error'
@@ -35,9 +36,22 @@ export default class EventsService extends BaseService {
 			}),
 
 			onSyncPreparationProgress().subscribe((progress) => {
-				this.plugin.sync.status.updateSyncStatus({
-					text: getSyncPreparationText(progress).operation,
-				})
+				const retryAt =
+					progress.traversal?.phase === 'retrying'
+						? progress.traversal.retryAt
+						: undefined
+				if (retryAt !== undefined) {
+					this.plugin.sync.status.showRetryWait(retryAt)
+				} else {
+					this.plugin.sync.status.updateSyncStatus({
+						text: getSyncPreparationText(progress).operation,
+					})
+				}
+			}),
+
+			onSyncRetryWait().subscribe(({ retryAt }) => {
+				if (retryAt === null) this.plugin.sync.status.clearRetryWait()
+				else this.plugin.sync.status.showRetryWait(retryAt)
 			}),
 
 			onStartSync().subscribe(({ showNotice }) => {

@@ -1,18 +1,42 @@
-import { Subject } from 'rxjs'
+import { BehaviorSubject, type Observable } from 'rxjs'
 
 export type MigrationArea = 'settings' | 'sessions' | 'sync'
-export type MigrationProgress =
-	| {
-			id: symbol
-			phase: 'running'
-			area: MigrationArea
-			completed: number
-			total: number
-	  }
-	| { id: symbol; phase: 'finished' }
 
-const progress = new Subject<MigrationProgress>()
-export const onMigrationProgress = () => progress.asObservable()
+export interface MigrationTask {
+	readonly id: symbol
+	readonly area: MigrationArea
+	readonly completed: number
+	readonly total: number
+}
+
+export type MigrationState =
+	{ phase: 'idle' } | { phase: 'running'; tasks: readonly MigrationTask[] }
+
+const active = new Map<symbol, MigrationTask>()
+let runActive = false
+const state = new BehaviorSubject<MigrationState>({ phase: 'idle' })
+
+function publish() {
+	if (!runActive && active.size === 0) {
+		state.next({ phase: 'idle' })
+		return
+	}
+	state.next({ phase: 'running', tasks: [...active.values()] })
+}
+
+export const observeMigrationState = (): Observable<MigrationState> =>
+	state.asObservable()
+
+export function startMigrationRun() {
+	runActive = true
+	publish()
+}
+
+export function finishMigrationRun() {
+	runActive = false
+	active.clear()
+	publish()
+}
 
 /** One lifetime for each migration or longer item-based import. */
 export function trackMigration<T>(
@@ -22,9 +46,14 @@ export function trackMigration<T>(
 ): T {
 	if (total <= 0) return work(() => {})
 	const id = Symbol()
-	const advance = (completed: number) =>
-		progress.next({ id, phase: 'running', area, completed, total })
-	const finish = () => progress.next({ id, phase: 'finished' })
+	const advance = (completed: number) => {
+		active.set(id, { id, area, completed, total })
+		publish()
+	}
+	const finish = () => {
+		active.delete(id)
+		publish()
+	}
 	advance(0)
 	try {
 		const result = work(advance)

@@ -805,6 +805,8 @@
 			"traversalStats": "Scanned {{processed}} directories, {{queued}} queued, {{items}} items found",
 			"incrementalStats": "Processed {{changes}} remote changes"
 		},
+		"retryWait": "Rate limited, retrying in {{time}}",
+		"retryWaitNow": "Rate limited, retrying now…",
 		"start": "⌛️ Starting sync",
 		"complete": "✅ Sync completed",
 		"completeWithFailed": "❌ Sync completed with {{failedCount}} failed tasks",

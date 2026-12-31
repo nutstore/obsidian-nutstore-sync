@@ -15,6 +15,7 @@ import {
 } from '~/utils/get-task-name'
 import { compileFilterRules } from '~/utils/glob-match'
 import type { FilterPathTarget } from '~/utils/filter-rules'
+import { formatDuration } from '~/utils/format-duration'
 import { getSyncPreparationText } from '~/utils/sync-preparation-text'
 import {
 	applyIgnoreButtonState,
@@ -129,6 +130,7 @@ export default class SyncProgressModal extends Modal {
 	private statusIcon!: HTMLDivElement
 	private statusSection!: HTMLDivElement
 	private statusMessage!: HTMLDivElement
+	private retryWaitHint!: HTMLDivElement
 	private scanIssuesSummary!: HTMLDivElement
 	private scanIssuesText!: HTMLSpanElement
 	private scanIssuesButton!: ButtonComponent
@@ -161,6 +163,7 @@ export default class SyncProgressModal extends Modal {
 		pending: boolean
 	}> = []
 	private updateMtimeSubscription: Subscription
+	private retryCountdownTimer?: number
 	private stopButtonComponent!: ButtonComponent
 	private hideButtonComponent!: ButtonComponent
 
@@ -188,6 +191,7 @@ export default class SyncProgressModal extends Modal {
 			!this.statusIcon ||
 			!this.statusSection ||
 			!this.statusMessage ||
+			!this.retryWaitHint ||
 			!this.progressBar ||
 			!this.progressText ||
 			!this.progressLabel ||
@@ -245,8 +249,24 @@ export default class SyncProgressModal extends Modal {
 		this.modalEl.dataset.state = state
 		this.progressCard.toggle(state !== 'error' || run.total > 0)
 		this.modalEl.dataset.preparationPhase = preparation?.traversal?.phase ?? ''
+		const retryRemainingMs =
+			run.retryAt !== undefined ? run.retryAt - Date.now() : undefined
+		const showRetryWait =
+			isSyncRunActive(state) &&
+			retryRemainingMs !== undefined &&
+			retryRemainingMs > 0
+		if (showRetryWait) {
+			this.retryWaitHint.setText(
+				i18n.t('sync.retryWait', { time: formatDuration(retryRemainingMs) }),
+			)
+			this.retryWaitHint.show()
+		} else {
+			this.retryWaitHint.hide()
+		}
+		this.syncRetryCountdown(showRetryWait)
 		const hasStatusDetails =
-			state === 'preparing'
+			showRetryWait ||
+			(state === 'preparing'
 				? Boolean(
 						preparation?.traversal?.currentPath ||
 						(preparation?.traversal?.phase === 'incremental' &&
@@ -254,7 +274,7 @@ export default class SyncProgressModal extends Modal {
 					)
 				: ((state === 'syncing' || state === 'cancelling') &&
 						run.current !== null) ||
-					(state === 'error' && run.error !== undefined)
+					(state === 'error' && run.error !== undefined))
 		if (hasStatusDetails) {
 			this.statusSection.show()
 		} else {
@@ -628,6 +648,10 @@ export default class SyncProgressModal extends Modal {
 			cls: ':uno: nutstore-sync-progress__summary text-[var(--text-muted)] text-size-[var(--font-ui-small)] leading-[1.5]',
 		})
 		statusMessage.hide()
+		const retryWaitHint = statusSection.createDiv({
+			cls: ':uno: nutstore-sync-progress__summary text-[var(--text-warning)] text-size-[var(--font-ui-small)] font-medium leading-[1.5]',
+		})
+		retryWaitHint.hide()
 
 		// The warning title stays short for narrow screens; this explanation owns
 		// the count and the consequence for both devices.
@@ -772,6 +796,7 @@ export default class SyncProgressModal extends Modal {
 		this.statusIcon = statusIcon
 		this.statusSection = statusSection
 		this.statusMessage = statusMessage
+		this.retryWaitHint = retryWaitHint
 		this.scanIssuesSummary = scanIssuesSummary
 		this.conflictCopySummary = conflictCopySummary
 		this.progressBar = progressBar
@@ -810,6 +835,7 @@ export default class SyncProgressModal extends Modal {
 	onClose(): void {
 		this.isOpen = false
 		this.ignoreRows = []
+		this.syncRetryCountdown(false)
 		this.updateMtimeSubscription.unsubscribe()
 		const { contentEl } = this
 		contentEl.empty()
@@ -820,6 +846,18 @@ export default class SyncProgressModal extends Modal {
 		if (this.closeCallback) {
 			this.closeCallback()
 		}
+	}
+
+	private syncRetryCountdown(active: boolean): void {
+		if (!active) {
+			if (this.retryCountdownTimer !== undefined) {
+				window.clearInterval(this.retryCountdownTimer)
+				this.retryCountdownTimer = undefined
+			}
+			return
+		}
+		if (!this.isOpen || this.retryCountdownTimer !== undefined) return
+		this.retryCountdownTimer = window.setInterval(() => this.update(), 1000)
 	}
 
 	private updateCacheProgress(total: number, completed: number): void {
