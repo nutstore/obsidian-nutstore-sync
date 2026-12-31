@@ -18,6 +18,11 @@ import {
 } from '~/utils/local-vault-io'
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import { extractHttpStatus } from '~/utils/nutstore-dav-error'
+import type { SyncLogger } from '~/sync/log'
+import type {
+	LocalStabilityContext,
+	LocalStabilityExpectedSource,
+} from '~/utils/local-stability'
 import { sha256Hex } from '~/utils/sha256'
 import { statMatchingLocalFile } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
@@ -130,7 +135,11 @@ async function inspectRemoteCopy(
 }
 
 export async function publishSafeConflictCopy(
-	{ vault, webdav }: { vault: Vault; webdav: WebDAVClient },
+	{
+		vault,
+		webdav,
+		logger,
+	}: { vault: Vault; webdav: WebDAVClient; logger: SyncLogger },
 	{
 		localStat,
 		remoteStat,
@@ -144,6 +153,13 @@ export async function publishSafeConflictCopy(
 	},
 	allowsCopyPath: ((path: string) => boolean) | undefined,
 ): Promise<{ original: FileSyncRecordModel; copy: FileSyncRecordModel }> {
+	const context = (
+		expectedSource: LocalStabilityExpectedSource = 'adapter',
+	): LocalStabilityContext => ({
+		logger,
+		phase: 'conflict-copy',
+		expectedSource,
+	})
 	const { path: localPath, mtime } = localStat
 	const { path: remotePath, etag } = remoteStat
 	if (!allowsConflictCopy(normalize(localPath), vault.configDir))
@@ -170,7 +186,13 @@ export async function publishSafeConflictCopy(
 			if (
 				existing &&
 				(existing !== copyPath ||
-					!(await statMatchingLocalFile(vault, copyPath, localBuffer)))
+					!(await statMatchingLocalFile(
+						vault,
+						copyPath,
+						localBuffer,
+						undefined,
+						context(),
+					)))
 			)
 				continue
 			const remoteCopyPath = join(dirname(remotePath), basename(copyPath))
@@ -189,7 +211,13 @@ export async function publishSafeConflictCopy(
 	const { copyPath, remoteCopyPath, existingCopy, current } = await choosePath()
 	if (
 		localStat.size !== localBuffer.byteLength ||
-		!(await statMatchingLocalFile(vault, localPath, localBuffer, mtime))
+		!(await statMatchingLocalFile(
+			vault,
+			localPath,
+			localBuffer,
+			mtime,
+			context('vault'),
+		))
 	)
 		throw new Error(
 			i18n.t('sync.error.conflictLocalSnapshotChanged', { path: localPath }),
@@ -215,7 +243,15 @@ export async function publishSafeConflictCopy(
 		} else await vault.createBinary(copyPath, localBuffer)
 		emitLocalPathChanged(copyPath)
 	}
-	if (!(await statMatchingLocalFile(vault, copyPath, localBuffer)))
+	if (
+		!(await statMatchingLocalFile(
+			vault,
+			copyPath,
+			localBuffer,
+			undefined,
+			context(),
+		))
+	)
 		throw new Error(
 			i18n.t('sync.error.conflictCopyPathOccupied', { path: copyPath }),
 		)
@@ -232,7 +268,13 @@ export async function publishSafeConflictCopy(
 			i18n.t('sync.error.conflictCopyPathIsDirectory', { path: copyPath }),
 		)
 	const currentOriginal = await statWebDAVItem(webdav, remotePath)
-	const localCopy = await statMatchingLocalFile(vault, copyPath, localBuffer)
+	const localCopy = await statMatchingLocalFile(
+		vault,
+		copyPath,
+		localBuffer,
+		undefined,
+		context(),
+	)
 	if (!localCopy)
 		throw new Error(
 			i18n.t('sync.error.conflictCopyChanged', { path: copyPath }),
@@ -242,13 +284,25 @@ export async function publishSafeConflictCopy(
 		currentOriginal.etag !== etag ||
 		(hasKnownFileSize(currentOriginal) &&
 			currentOriginal.size !== remoteBuffer.byteLength) ||
-		!(await statMatchingLocalFile(vault, localPath, localBuffer, mtime))
+		!(await statMatchingLocalFile(
+			vault,
+			localPath,
+			localBuffer,
+			mtime,
+			context('vault'),
+		))
 	)
 		throw new Error(
 			i18n.t('sync.error.conflictSnapshotChanged', { path: localPath }),
 		)
 	await writeLocalBinary(vault, localPath, remoteBuffer, { verify: 'bytes' })
-	const local = await statMatchingLocalFile(vault, localPath, remoteBuffer)
+	const local = await statMatchingLocalFile(
+		vault,
+		localPath,
+		remoteBuffer,
+		undefined,
+		context(),
+	)
 	if (!local)
 		throw new Error(
 			i18n.t('sync.error.conflictResolutionUnverified', { path: localPath }),

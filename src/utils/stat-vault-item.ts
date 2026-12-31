@@ -3,6 +3,13 @@ import { basename } from 'path-browserify'
 import type { StatModel } from '~/migrations/versioned-types'
 import { arrayBufferEquals } from './array-buffer-equals'
 import { isAdapterPath, readLocalBinary } from './local-vault-io'
+import {
+	buildLocalStabilityDiagnostic,
+	classifyLocalStabilityMismatches,
+	type LocalStabilityContext,
+	type LocalStabilityMismatch,
+	toLocalStabilityActual,
+} from './local-stability'
 
 export async function statVaultItem(
 	vault: Vault,
@@ -61,17 +68,42 @@ export async function statMatchingLocalFile(
 	vault: Vault,
 	path: string,
 	bytes: ArrayBuffer,
-	mtime?: number,
+	mtime: number | undefined,
+	context: LocalStabilityContext,
 ) {
 	const before = await statVaultItem(vault, path, { adapterOnly: true })
-	if (
-		!before ||
-		before.isDir ||
-		before.size !== bytes.byteLength ||
-		(mtime !== undefined && before.mtime !== mtime)
-	)
+	const logMismatch = (mismatches: LocalStabilityMismatch[]) =>
+		context.logger.warn({
+			reason: 'local file match check failed',
+			phase: context.phase,
+			localPath: normalizePath(path),
+			expected: {
+				source: context.expectedSource,
+				...(mtime !== undefined ? { mtime } : {}),
+				byteLength: bytes.byteLength,
+			},
+			actual: toLocalStabilityActual(before),
+			mismatches,
+		})
+	if (!before) {
+		logMismatch(['missing'])
 		return
-	const current = await readStableLocalBytes(vault, before)
+	}
+	if (before.isDir) {
+		logMismatch(['became-directory'])
+		return
+	}
+	const mismatches: LocalStabilityMismatch[] = []
+	if (before.size !== bytes.byteLength) mismatches.push('size')
+	if (mtime !== undefined && before.mtime !== mtime) mismatches.push('mtime')
+	if (mismatches.length) {
+		logMismatch(mismatches)
+		return
+	}
+	const current = await readStableLocalBytes(vault, before, {
+		...context,
+		expectedSource: 'adapter',
+	})
 	if (current && arrayBufferEquals(current, bytes)) return before
 }
 
@@ -79,15 +111,40 @@ export async function statMatchingLocalFile(
 export async function readStableLocalBytes(
 	vault: Vault,
 	before: Extract<StatModel, { isDir: false }>,
+	context: LocalStabilityContext,
 ) {
-	const bytes = await readLocalBinary(vault, before.path)
+	let bytes: ArrayBuffer
+	try {
+		bytes = await readLocalBinary(vault, before.path)
+	} catch (error) {
+		context.logger.warn(
+			buildLocalStabilityDiagnostic({
+				phase: context.phase,
+				expectedSource: context.expectedSource,
+				before,
+				actual: { source: 'adapter', kind: 'unknown' },
+				bytesRead: null,
+				mismatches: ['read-failed'],
+				error,
+			}),
+		)
+		throw error
+	}
 	const after = await statVaultItem(vault, before.path, { adapterOnly: true })
-	if (
-		after &&
-		!after.isDir &&
-		after.mtime === before.mtime &&
-		after.size === before.size &&
-		bytes.byteLength === before.size
+	const mismatches = classifyLocalStabilityMismatches(
+		before,
+		after,
+		bytes.byteLength,
 	)
-		return bytes
+	if (!mismatches.length) return bytes
+	context.logger.warn(
+		buildLocalStabilityDiagnostic({
+			phase: context.phase,
+			expectedSource: context.expectedSource,
+			before,
+			actual: toLocalStabilityActual(after),
+			bytesRead: bytes.byteLength,
+			mismatches,
+		}),
+	)
 }

@@ -96,7 +96,11 @@ export default abstract class BaseSyncDecider {
 				...options
 			}: PullTaskOptions) =>
 				new PullTask({
-					expectedLocal: await planPullTarget(this.vault, local, baseHash),
+					expectedLocal: await planPullTarget(this.vault, local, baseHash, {
+						logger: this.sync.logger,
+						phase: 'plan-pull',
+						expectedSource: 'vault',
+					}),
 					...commonTaskOptions,
 					...options,
 					expectedRemoteEtag: remoteEtags.get(options.localPath) ?? null,

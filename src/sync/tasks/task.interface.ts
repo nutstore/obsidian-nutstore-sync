@@ -8,6 +8,7 @@ import {
 import { shouldStoreBase } from '~/sync/core/path-classifier'
 import { sha256Hex } from '~/utils/sha256'
 import { statVaultItem } from '~/utils/stat-vault-item'
+import { toLocalStabilityActual } from '~/utils/local-stability'
 import i18n from '~/i18n'
 import { isAbsolute, join } from 'path-browserify'
 import { WebDAVClient } from 'webdav'
@@ -59,8 +60,15 @@ export abstract class BaseTask {
 		etag: string | null | undefined,
 	) {
 		// Only a planned creation has no prior version. Nutstore ignores If-None-Match.
-		if (etag !== undefined && !etag)
+		if (etag !== undefined && !etag) {
+			this.logger.warn({
+				reason: 'remote file version unavailable for conditional upload',
+				localPath: this.localPath,
+				remotePath: this.remotePath,
+				expectedRemoteEtag: etag,
+			})
 			throw new Error(i18n.t('sync.error.fileChanged'))
+		}
 		try {
 			const uploaded = await this.webdav.putFileContents(
 				this.remotePath,
@@ -93,8 +101,15 @@ export abstract class BaseTask {
 		const local =
 			before ??
 			(await statVaultItem(this.vault, this.localPath, { adapterOnly: true }))
-		if (!local || local.isDir || local.size !== bytes.byteLength)
+		if (!local || local.isDir || local.size !== bytes.byteLength) {
+			this.logger.warn({
+				reason: 'local file size changed while capturing task bytes',
+				localPath: this.localPath,
+				expected: { source: 'transfer', byteLength: bytes.byteLength },
+				actual: toLocalStabilityActual(local),
+			})
 			throw new Error(i18n.t('sync.error.fileChanged'))
+		}
 		const key = shouldStoreBase(local.path, this.vault.configDir)
 			? await this.syncRecord.storage.storeBase(bytes)
 			: bytes.byteLength <= getMaxHashBytes(Platform.isMobile)

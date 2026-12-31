@@ -74,7 +74,11 @@ async function compareReleaseFile(
 		throw new Error(i18n.t('sync.error.fileChanged'))
 	if (!readVersions && hasKnownFileSize(remote) && local.size !== remote.size)
 		return {}
-	const bytes = await readStableLocalBytes(task.vault, local)
+	const bytes = await readStableLocalBytes(task.vault, local, {
+		logger: task.logger,
+		phase: 'release-conflict',
+		expectedSource: 'vault',
+	})
 	if (!bytes) throw new Error(i18n.t('sync.error.fileChanged'))
 	const cloud =
 		!local.size && remoteSize(remote) === 0
@@ -90,7 +94,12 @@ async function compareReleaseFile(
 
 async function readVersions(task: BaseTask, manifest: Member) {
 	return versions(
-		manifest.local && (await readStableLocalBytes(task.vault, manifest.local)),
+		manifest.local &&
+			(await readStableLocalBytes(task.vault, manifest.local, {
+				logger: task.logger,
+				phase: 'release-conflict',
+				expectedSource: 'vault',
+			})),
 		manifest.remote &&
 			(await readRemoteBinary(
 				task.webdav,
@@ -210,7 +219,16 @@ export async function planReleases(
 			if (manual) labels ??= await readVersions(group[0], manifest)
 			const plannedMembers: ReleaseConflict['members'] = []
 			for (const member of members) {
-				const expectedLocal = await planPullTarget(group[0].vault, member.local)
+				const expectedLocal = await planPullTarget(
+					group[0].vault,
+					member.local,
+					undefined,
+					{
+						logger: group[0].logger,
+						phase: 'release-conflict',
+						expectedSource: 'vault',
+					},
+				)
 				plannedMembers.push({ ...member, expectedLocal })
 			}
 			conflicts.push({

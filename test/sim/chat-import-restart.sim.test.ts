@@ -19,6 +19,7 @@ import {
 	readLocalBinary,
 	writeLocalBinary,
 } from '~/utils/local-vault-io'
+import { createSyncLogger } from '~/sync/log'
 import { statMatchingLocalFile } from '~/utils/stat-vault-item'
 import {
 	createIndexedDbStorage,
@@ -315,7 +316,11 @@ it('does not overwrite a concurrent sync when opening an untitled conversation',
 	})
 	const sync = async () => {
 		expect(
-			await statMatchingLocalFile(mem.vault, path, local, mtime),
+			await statMatchingLocalFile(mem.vault, path, local, mtime, {
+				logger: createSyncLogger('[Test]'),
+				phase: 'conflict-resolve',
+				expectedSource: 'adapter',
+			}),
 		).toBeDefined()
 		await writeLocalBinary(
 			mem.vault,
