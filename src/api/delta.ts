@@ -53,9 +53,15 @@ interface RawDeltaResponse {
 		  }
 }
 
-function toBoolean(value: unknown): boolean {
-	if (typeof value === 'string') return value.trim() === 'true'
-	return value === true
+function parseBoolean(value: unknown, field: 'reset' | 'hasMore'): boolean {
+	if (value === undefined || value === null || value === '') return false
+	if (typeof value === 'boolean') return value
+	if (typeof value === 'string') {
+		const normalized = value.trim()
+		if (normalized === 'true') return true
+		if (normalized === 'false') return false
+	}
+	throw new Error(`Invalid delta response: invalid ${field}`)
 }
 
 function parseRequiredBoolean(
@@ -157,9 +163,9 @@ export function parseDeltaXml(xmlText: string): { response: DeltaResponse } {
 
 	return {
 		response: {
-			reset: toBoolean(raw.reset),
+			reset: parseBoolean(raw.reset, 'reset'),
 			cursor: xmlTextValue(raw.cursor).trim(),
-			hasMore: toBoolean(raw.hasMore),
+			hasMore: parseBoolean(raw.hasMore, 'hasMore'),
 			delta: {
 				entry: entries,
 			},

@@ -64,4 +64,25 @@ describe('parseDeltaXml', () => {
 			expect(() => parseDeltaXml(xml)).toThrow(error)
 		},
 	)
+
+	it.each([
+		[
+			'invalid reset',
+			'<s:reset>yes</s:reset>',
+			'<s:hasMore>false</s:hasMore>',
+			/invalid reset/,
+		],
+		[
+			'invalid hasMore',
+			'<s:reset>false</s:reset>',
+			'<s:hasMore>unknown</s:hasMore>',
+			/invalid hasMore/,
+		],
+	])(
+		'rejects malformed response field %s',
+		(_name, resetXml, hasMoreXml, error) => {
+			const xml = `<?xml version="1.0" encoding="utf-8"?><s:response xmlns:s="http://nutstore.example/nsdav">${resetXml}<s:cursor>00ff12</s:cursor>${hasMoreXml}</s:response>`
+			expect(() => parseDeltaXml(xml)).toThrow(error)
+		},
+	)
 })
