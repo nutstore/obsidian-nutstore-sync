@@ -539,17 +539,32 @@ export async function statRemotePath(
 			response.text,
 			serverBase,
 		)
-		const matched =
-			entries.find(
-				(entry) => normalizeCanonicalPath(entry.filename) === canonicalTarget,
-			) ?? entries[0]
+		const matched = entries.find(
+			(entry) => normalizeCanonicalPath(entry.filename) === canonicalTarget,
+		)
 		if (!matched) {
-			const failed =
-				unreadable.find(
-					(entry) => normalizeCanonicalPath(entry.path) === canonicalTarget,
-				) ?? unreadable[0]
-			if (failed && (!failed.status || !/\b404\b/.test(failed.status))) {
-				return { status: 'unreadable', statusText: failed.status }
+			const failed = unreadable.find(
+				(entry) => normalizeCanonicalPath(entry.path) === canonicalTarget,
+			)
+			if (entries.length > 0) {
+				throw new Error(
+					`PROPFIND response path mismatch: expected ${canonicalTarget}, got ${entries
+						.map((entry) => entry.filename)
+						.join(', ')}`,
+				)
+			}
+			if (failed) {
+				if (!failed.status || !/\b404\b/.test(failed.status)) {
+					return { status: 'unreadable', statusText: failed.status }
+				}
+				return { status: 'not-found' }
+			}
+			if (unreadable.length > 0) {
+				throw new Error(
+					`PROPFIND response path mismatch: expected ${canonicalTarget}, got ${unreadable
+						.map((entry) => entry.path)
+						.join(', ')}`,
+				)
 			}
 			return { status: 'not-found' }
 		}
