@@ -459,11 +459,22 @@ export class ResumableWebDAVTraversal {
 				}
 			}
 
-			// Directly replay delta from the pre-scan cursor without re-querying latestDeltaCursor,
-			// ensuring no modifications made during BFS can be missed.
-			if (traverseStartCursor) {
+			const { response: endResponse } = await this.executeWithRetry(() =>
+				getLatestDeltaCursor({
+					token: this.token,
+					throwIfCancelled: this.throwIfCancelled,
+					settings: this.settings,
+					folderName: getRootFolderName(this.remoteBaseDir),
+				}),
+			)
+			const traverseEndCursor = endResponse.cursor
+
+			if (traverseStartCursor && traverseStartCursor !== traverseEndCursor) {
 				this.rootCursor =
 					await this.applyDeltaDuringTraversal(traverseStartCursor)
+			} else if (traverseEndCursor !== this.rootCursor) {
+				this.rootCursor = traverseEndCursor
+				this.markDirty()
 			}
 
 			const refreshed =
