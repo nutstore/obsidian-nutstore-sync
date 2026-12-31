@@ -2,6 +2,15 @@
 
 本项目的所有重要更改都将记录在此文件中。All notable changes to this project will be documented in this file.
 
+## [Unreleased]
+
+- 在同步界面显示 Retry-After 等待倒计时；针对 503 错误遵循 Retry-After 指令并每分钟无限次重试。 / Show Retry-After wait countdown in sync UI; honor Retry-After on 503 retries and retry indefinitely every minute.
+- 在设置界面显示迁移进度，并修复在重新渲染后隐藏进度的问题。 / Show migration progress in settings and fix the issue of progress hiding after rerender.
+- 增强同步安全性：拒绝无效的布尔值、无条目的增量响应以及不匹配的 PROPFIND 状态响应。 / Enhance sync security: reject invalid delta booleans, delta responses without entries, and mismatched PROPFIND stat responses.
+- 在增量重放前恢复最新的游标检查。 / Restore the latest cursor check before delta replay.
+- 恢复坚果云 WebDAV 分页路径的 decodeURI 处理。 / Restore decodeURI for Nutstore WebDAV pagination paths.
+
+
 ## [1.7.2] - 2026-12-30
 
 * 对移动端兼容的本地存储 Obsidian App ID 进行哈希处理 | Hash Obsidian app IDs for mobile-compatible local storage
