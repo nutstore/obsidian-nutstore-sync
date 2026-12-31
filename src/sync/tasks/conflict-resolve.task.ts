@@ -10,11 +10,9 @@ import { readRemoteBinary, downloadRemoteFile } from '~/utils/chunked-download'
 import { writeLocalBinary } from '~/utils/local-vault-io'
 import { getIOIdentity } from '~/modules/guard-io'
 import { SkipReason } from './skipped.task'
-import {
-	statVaultItem,
-	statMatchingLocalFile,
-	readStableLocalBytes,
-} from '~/utils/stat-vault-item'
+import { readStableLocalBytes } from '~/utils/read-stable-local-bytes'
+import { statMatchingLocalFile } from '~/utils/stat-matching-local-file'
+import { statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { publishSafeConflictCopy } from '../core/conflict-copy'
 import { resolveAutoMerge } from '../core/merge-utils'
@@ -143,7 +141,6 @@ export default class ConflictResolveTask extends BaseTask {
 			const localBuffer = await readStableLocalBytes(this.vault, local, {
 				logger: this.logger,
 				phase: 'conflict-resolve',
-				expectedSource: this.options.localStat ? 'vault' : 'adapter',
 			})
 			if (!localBuffer) return this.failure(i18n.t('sync.error.fileChanged'))
 			if (!compareFirst && strategy === ConflictStrategy.LocalPriority)
@@ -243,7 +240,6 @@ export default class ConflictResolveTask extends BaseTask {
 					{
 						logger: this.logger,
 						phase: 'conflict-resolve-before-write',
-						expectedSource: this.options.localStat ? 'vault' : 'adapter',
 					},
 				))
 			)

@@ -99,7 +99,6 @@ export default abstract class BaseSyncDecider {
 					expectedLocal: await planPullTarget(this.vault, local, baseHash, {
 						logger: this.sync.logger,
 						phase: 'plan-pull',
-						expectedSource: 'vault',
 					}),
 					...commonTaskOptions,
 					...options,

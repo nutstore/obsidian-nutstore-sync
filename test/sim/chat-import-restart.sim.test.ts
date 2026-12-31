@@ -20,7 +20,7 @@ import {
 	writeLocalBinary,
 } from '~/utils/local-vault-io'
 import { createSyncLogger } from '~/sync/log'
-import { statMatchingLocalFile } from '~/utils/stat-vault-item'
+import { statMatchingLocalFile } from '~/utils/stat-matching-local-file'
 import {
 	createIndexedDbStorage,
 	PLUGIN_CACHE_DB_NAME,
@@ -319,7 +319,6 @@ it('does not overwrite a concurrent sync when opening an untitled conversation',
 			await statMatchingLocalFile(mem.vault, path, local, mtime, {
 				logger: createSyncLogger('[Test]'),
 				phase: 'conflict-resolve',
-				expectedSource: 'adapter',
 			}),
 		).toBeDefined()
 		await writeLocalBinary(

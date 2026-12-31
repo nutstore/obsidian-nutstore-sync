@@ -5,11 +5,9 @@ import type { LocalStabilityContext } from '~/utils/local-stability'
 import { toLocalStabilityActual } from '~/utils/local-stability'
 import { sha256Hex } from '~/utils/sha256'
 import { downloadRemoteFile } from '~/utils/chunked-download'
-import {
-	readStableLocalBytes,
-	statMatchingLocalFile,
-	statVaultItem,
-} from '~/utils/stat-vault-item'
+import { readStableLocalBytes } from '~/utils/read-stable-local-bytes'
+import { statMatchingLocalFile } from '~/utils/stat-matching-local-file'
+import { statVaultItem } from '~/utils/stat-vault-item'
 import { BaseTask, BaseTaskOptions, toTaskError } from './task.interface'
 
 export type ExpectedLocal = { stat: FileStatModel; hash: string } | null
@@ -50,9 +48,7 @@ export default class PullTask extends BaseTask {
 
 	private async checkTarget() {
 		const expected = this.options.expectedLocal
-		const current = await statVaultItem(this.vault, this.localPath, {
-			adapterOnly: true,
-		})
+		const current = await statVaultItem(this.vault, this.localPath)
 		if (!expected) {
 			if (current) {
 				this.logger.warn({
@@ -76,7 +72,7 @@ export default class PullTask extends BaseTask {
 				phase: 'pull-check',
 				localPath: this.localPath,
 				expected: {
-					source: 'vault',
+					source: 'adapter',
 					mtime: expected.stat.mtime,
 					size: expected.stat.size,
 				},
@@ -87,7 +83,6 @@ export default class PullTask extends BaseTask {
 		const bytes = await readStableLocalBytes(this.vault, current, {
 			logger: this.logger,
 			phase: 'pull-check',
-			expectedSource: 'adapter',
 		})
 		if (!bytes) this.localChanged()
 		const hash = await sha256Hex(bytes)
@@ -97,7 +92,7 @@ export default class PullTask extends BaseTask {
 				phase: 'pull-check',
 				localPath: this.localPath,
 				expected: {
-					source: 'vault',
+					source: 'adapter',
 					mtime: expected.stat.mtime,
 					size: expected.stat.size,
 					hash: expected.hash,
@@ -139,12 +134,9 @@ export default class PullTask extends BaseTask {
 								{
 									logger: this.logger,
 									phase: 'pull-before-write',
-									expectedSource: 'vault',
 								},
 							)
-						: !(await statVaultItem(this.vault, this.localPath, {
-								adapterOnly: true,
-							}))
+						: !(await statVaultItem(this.vault, this.localPath))
 					if (!matches) this.localChanged()
 					return true
 				},

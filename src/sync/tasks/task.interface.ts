@@ -98,9 +98,7 @@ export abstract class BaseTask {
 		before?: FileStatModel,
 		remote?: FileStatModel,
 	) {
-		const local =
-			before ??
-			(await statVaultItem(this.vault, this.localPath, { adapterOnly: true }))
+		const local = before ?? (await statVaultItem(this.vault, this.localPath))
 		if (!local || local.isDir || local.size !== bytes.byteLength) {
 			this.logger.warn({
 				reason: 'local file size changed while capturing task bytes',

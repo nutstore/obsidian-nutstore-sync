@@ -8,7 +8,8 @@ import { isAbortError } from '~/utils/abort'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
 import { readRemoteBinary } from '~/utils/chunked-download'
 import { is503Error } from '~/utils/is-503-error'
-import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
+import { readStableLocalBytes } from '~/utils/read-stable-local-bytes'
+import { statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { hasRemoteFileChanged } from '../core/file-changes'
 import {
@@ -77,7 +78,6 @@ async function compareReleaseFile(
 	const bytes = await readStableLocalBytes(task.vault, local, {
 		logger: task.logger,
 		phase: 'release-conflict',
-		expectedSource: 'vault',
 	})
 	if (!bytes) throw new Error(i18n.t('sync.error.fileChanged'))
 	const cloud =
@@ -98,7 +98,6 @@ async function readVersions(task: BaseTask, manifest: Member) {
 			(await readStableLocalBytes(task.vault, manifest.local, {
 				logger: task.logger,
 				phase: 'release-conflict',
-				expectedSource: 'vault',
 			})),
 		manifest.remote &&
 			(await readRemoteBinary(
@@ -226,7 +225,6 @@ export async function planReleases(
 					{
 						logger: group[0].logger,
 						phase: 'release-conflict',
-						expectedSource: 'vault',
 					},
 				)
 				plannedMembers.push({ ...member, expectedLocal })
@@ -254,7 +252,7 @@ export async function planReleases(
 export async function verifyRelease(group: ReleaseConflict) {
 	const [task] = group.changes
 	for (const { path, local, remote } of group.members) {
-		const now = await statVaultItem(task.vault, path, { adapterOnly: true })
+		const now = await statVaultItem(task.vault, path)
 		if (now?.isDir || now?.mtime !== local?.mtime || now?.size !== local?.size)
 			return false
 		const absolute = join(task.remoteBaseDir, path)

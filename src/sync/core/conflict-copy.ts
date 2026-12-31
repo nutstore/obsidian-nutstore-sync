@@ -19,12 +19,9 @@ import {
 import { mkdirsVault } from '~/utils/mkdirs-vault'
 import { extractHttpStatus } from '~/utils/nutstore-dav-error'
 import type { SyncLogger } from '~/sync/log'
-import type {
-	LocalStabilityContext,
-	LocalStabilityExpectedSource,
-} from '~/utils/local-stability'
+import type { LocalStabilityContext } from '~/utils/local-stability'
 import { sha256Hex } from '~/utils/sha256'
-import { statMatchingLocalFile } from '~/utils/stat-vault-item'
+import { statMatchingLocalFile } from '~/utils/stat-matching-local-file'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { getPathCollisionKey } from './path-collisions'
 import { allowsConflictCopy } from './path-classifier'
@@ -153,12 +150,9 @@ export async function publishSafeConflictCopy(
 	},
 	allowsCopyPath: ((path: string) => boolean) | undefined,
 ): Promise<{ original: FileSyncRecordModel; copy: FileSyncRecordModel }> {
-	const context = (
-		expectedSource: LocalStabilityExpectedSource = 'adapter',
-	): LocalStabilityContext => ({
+	const context = (): LocalStabilityContext => ({
 		logger,
 		phase: 'conflict-copy',
-		expectedSource,
 	})
 	const { path: localPath, mtime } = localStat
 	const { path: remotePath, etag } = remoteStat
@@ -216,7 +210,7 @@ export async function publishSafeConflictCopy(
 			localPath,
 			localBuffer,
 			mtime,
-			context('vault'),
+			context(),
 		))
 	)
 		throw new Error(
@@ -289,7 +283,7 @@ export async function publishSafeConflictCopy(
 			localPath,
 			localBuffer,
 			mtime,
-			context('vault'),
+			context(),
 		))
 	)
 		throw new Error(

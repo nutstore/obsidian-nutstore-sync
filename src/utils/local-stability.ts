@@ -16,7 +16,6 @@ export type LocalStabilityExpectedSource = 'vault' | 'adapter'
 export interface LocalStabilityContext {
 	logger: Pick<SyncLogger, 'warn'>
 	phase: LocalStabilityPhase
-	expectedSource: LocalStabilityExpectedSource
 }
 
 export type LocalStabilityMismatch =
@@ -28,10 +27,15 @@ export type LocalStabilityMismatch =
 	| 'read-failed'
 
 export type LocalStabilityActual =
-	| { source: 'adapter'; kind: 'missing' }
-	| { source: 'adapter'; kind: 'unknown' }
-	| { source: 'adapter'; kind: 'directory'; mtime?: number }
-	| { source: 'adapter'; kind: 'file'; mtime: number; size: number }
+	| { source: LocalStabilityExpectedSource; kind: 'missing' }
+	| { source: LocalStabilityExpectedSource; kind: 'unknown' }
+	| { source: LocalStabilityExpectedSource; kind: 'directory'; mtime?: number }
+	| {
+			source: LocalStabilityExpectedSource
+			kind: 'file'
+			mtime: number
+			size: number
+	  }
 
 export interface LocalStabilityDiagnostic {
 	reason: 'local file stability check failed'
@@ -50,17 +54,18 @@ export interface LocalStabilityDiagnostic {
 
 export function toLocalStabilityActual(
 	stat: StatModel | undefined,
+	source: LocalStabilityExpectedSource = 'adapter',
 ): LocalStabilityActual {
-	if (!stat) return { source: 'adapter', kind: 'missing' }
+	if (!stat) return { source, kind: 'missing' }
 	if (stat.isDir) {
 		return {
-			source: 'adapter',
+			source,
 			kind: 'directory',
 			...(stat.mtime !== undefined ? { mtime: stat.mtime } : {}),
 		}
 	}
 	return {
-		source: 'adapter',
+		source,
 		kind: 'file',
 		mtime: stat.mtime,
 		size: stat.size,
