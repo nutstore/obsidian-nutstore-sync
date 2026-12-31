@@ -666,6 +666,11 @@ export class NutstoreSettingTab extends PluginSettingTab {
 			return
 		}
 		if (this.isVisible()) {
+			if (!this.plugin.isReady) {
+				this.showMigrationProgress()
+				return
+			}
+			this.hideMigrationProgress()
 			this.renderTabBar()
 			await this.renderActiveTabContent()
 		}
