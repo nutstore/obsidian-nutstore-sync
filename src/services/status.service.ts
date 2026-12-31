@@ -1,6 +1,7 @@
 import { Notice } from 'obsidian'
 import i18n from '../i18n'
 import NutstorePlugin from '../index'
+import { formatDuration } from '../utils/format-duration'
 import { formatRelativeTime } from '../utils/format-relative-time'
 import { BaseService } from './service.interface'
 
@@ -8,6 +9,7 @@ export class StatusService extends BaseService {
 	private syncStatusBar?: HTMLElement
 	private syncStatusButton?: HTMLButtonElement
 	private updateInterval?: number
+	private retryWaitInterval?: number
 
 	constructor(private plugin: NutstorePlugin) {
 		super()
@@ -31,8 +33,31 @@ export class StatusService extends BaseService {
 		showNotice?: boolean
 	}): void {
 		this.stopTimeUpdates()
+		this.stopRetryWaitUpdates()
 		this.setStatusText(status.text)
 		if (status.showNotice) new Notice(status.text)
+	}
+
+	public showRetryWait(until: number): void {
+		this.stopTimeUpdates()
+		this.stopRetryWaitUpdates()
+		const update = () => {
+			const remainingMs = until - Date.now()
+			if (remainingMs <= 0) {
+				this.stopRetryWaitUpdates()
+				this.setStatusText(i18n.t('sync.retryWaitNow'))
+				return
+			}
+			this.setStatusText(
+				i18n.t('sync.retryWait', { time: formatDuration(remainingMs) }),
+			)
+		}
+		update()
+		this.retryWaitInterval = window.setInterval(update, 1000)
+	}
+
+	public clearRetryWait(): void {
+		this.stopRetryWaitUpdates()
 	}
 
 	public setLastSyncTime(
@@ -41,6 +66,7 @@ export class StatusService extends BaseService {
 		pendingCount = 0,
 	): void {
 		this.stopTimeUpdates()
+		this.stopRetryWaitUpdates()
 		const update = () => {
 			const text =
 				failedCount > 0
@@ -70,8 +96,15 @@ export class StatusService extends BaseService {
 		this.updateInterval = undefined
 	}
 
+	private stopRetryWaitUpdates(): void {
+		if (this.retryWaitInterval !== undefined)
+			window.clearInterval(this.retryWaitInterval)
+		this.retryWaitInterval = undefined
+	}
+
 	override onunload(): void {
 		this.stopTimeUpdates()
+		this.stopRetryWaitUpdates()
 		this.syncStatusBar?.remove()
 		this.syncStatusBar = undefined
 		this.syncStatusButton = undefined

@@ -19,7 +19,7 @@ import { fileStatToStatModel } from './file-stat-to-stat-model'
 import { getRootFolderName } from './get-root-folder-name'
 import logger from './logger'
 import { RequestUrlError } from './request-url-error'
-import { retryWith503Backoff } from './retry-503'
+import { retryWith503Backoff, type Retry503DelaySource } from './retry-503'
 import { stdRemotePath } from './std-remote-path'
 import { isTraversalCacheCompatible } from './traversal-cache-compat'
 import type { NutstoreEndpointSettings } from './nutstore-endpoints'
@@ -42,6 +42,8 @@ function pathDepth(normalizedPath: string): number {
 export interface WebDAVTraversalProgress {
 	phase: 'scanning' | 'incremental' | 'retrying' | 'complete'
 	currentPath?: string
+	/** Set while waiting for a server-provided Retry-After deadline. */
+	retryAt?: number
 	processedDirectories: number
 	queuedDirectories: number
 	discoveredItems: number
@@ -144,10 +146,12 @@ export class ResumableWebDAVTraversal {
 	private emitProgress(
 		phase: WebDAVTraversalProgress['phase'],
 		currentPath?: string,
+		retryAt?: number,
 	): void {
 		this.onProgress?.({
 			phase,
 			currentPath,
+			...(retryAt !== undefined ? { retryAt } : {}),
 			processedDirectories: this.processedCount,
 			queuedDirectories: this.queue.length,
 			discoveredItems: this.discoveredCount,
@@ -159,6 +163,16 @@ export class ResumableWebDAVTraversal {
 		this.throwIfCancelled?.()
 	}
 
+	private retryProgress(currentPath?: string) {
+		return (_attempt: number, delayMs: number, source: Retry503DelaySource) => {
+			this.emitProgress(
+				'retrying',
+				currentPath,
+				source === 'retry-after' ? Date.now() + delayMs : undefined,
+			)
+		}
+	}
+
 	private executeWithRetry<T>(
 		func: () => MaybePromise<T>,
 		currentPath?: string,
@@ -166,7 +180,7 @@ export class ResumableWebDAVTraversal {
 		return retryWith503Backoff(func, {
 			signal: this.signal,
 			throwIfCancelled: this.throwIfCancelled,
-			onRetry: () => this.emitProgress('retrying', currentPath),
+			onRetry: this.retryProgress(currentPath),
 		})
 	}
 
@@ -374,7 +388,7 @@ export class ResumableWebDAVTraversal {
 							this.token,
 							currentPath,
 							this.throwIfCancelled,
-							() => this.emitProgress('retrying', currentPath),
+							this.retryProgress(currentPath),
 							(item) => unreadableItems.push(item),
 							this.signal,
 						)
@@ -589,7 +603,7 @@ export class ResumableWebDAVTraversal {
 							this.token,
 							parent,
 							this.throwIfCancelled,
-							() => this.emitProgress('retrying', parent),
+							this.retryProgress(parent),
 							(item) => unreadableItems.push(item),
 							this.signal,
 						)
@@ -832,7 +846,7 @@ export class ResumableWebDAVTraversal {
 				this.token,
 				path,
 				this.throwIfCancelled,
-				() => this.emitProgress('retrying', path),
+				this.retryProgress(path),
 				this.signal,
 			)
 		} catch (error) {
@@ -1005,7 +1019,7 @@ export class ResumableWebDAVTraversal {
 							this.token,
 							parent,
 							this.throwIfCancelled,
-							() => this.emitProgress('retrying', parent),
+							this.retryProgress(parent),
 							this.signal,
 						)
 					: undefined

@@ -34,7 +34,10 @@ import {
 } from '~/utils/nutstore-endpoints'
 import requestUrl from '~/utils/request-url'
 import { RequestUrlError } from '~/utils/request-url-error'
-import { retryWith503Backoff } from '~/utils/retry-503'
+import {
+	retryWith503Backoff,
+	type Retry503DelaySource,
+} from '~/utils/retry-503'
 import { xmlTextValue } from '~/utils/xml-text-value'
 
 interface PropfindProp {
@@ -335,12 +338,18 @@ export function parsePropfindXml(
 		.items
 }
 
+type OnRetry = (
+	attempt: number,
+	delayMs: number,
+	source: Retry503DelaySource,
+) => void
+
 function requestPropfind(
 	url: string,
 	token: string,
 	depth: '0' | '1',
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	maxAttempts?: number,
 	signal?: AbortSignal,
 ) {
@@ -368,7 +377,7 @@ async function getDirectoryPage(
 	serverBase: string,
 	token: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	maxAttempts?: number,
 	signal?: AbortSignal,
 ) {
@@ -395,7 +404,7 @@ export async function getDirectoryContents(
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	onUnreadableItem?: (item: UnreadablePropfindItem) => void,
 	signal?: AbortSignal,
 ): Promise<FileStat[]> {
@@ -458,7 +467,7 @@ export async function tryGetDirectoryFileStats(
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	signal?: AbortSignal,
 ) {
 	try {
@@ -516,7 +525,7 @@ export async function statRemotePath(
 	token: string,
 	path: string,
 	throwIfCancelled?: () => void,
-	onRetry?: () => void,
+	onRetry?: OnRetry,
 	signal?: AbortSignal,
 ): Promise<RemoteStatResult> {
 	const davEndpoint = getNutstoreDavEndpoint(settings)

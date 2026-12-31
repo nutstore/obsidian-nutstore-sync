@@ -12,6 +12,7 @@ import {
 	emitSyncError,
 	emitSyncPreparationProgress,
 	emitSyncProgress,
+	emitSyncRetryWait,
 	type SyncPreparationProgress,
 } from '~/events'
 import { LocalVaultFileSystem } from '~/fs/local-vault'
@@ -1068,43 +1069,53 @@ export class NutstoreSync {
 	 */
 	private async executeWithRetry(task: BaseTask): Promise<TaskResult> {
 		try {
-			return await retryWith503Backoff(
-				async () => {
-					const group = this.releaseGroups.get(task)
-					if (group) {
-						try {
-							if (
-								group.state === 'failed' ||
-								(group.state === 'pending' &&
-									!(await verifyRelease(group.conflict)))
-							) {
-								throw new Error(i18n.t('release.changed'))
+			let retryWaitShown = false
+			try {
+				return await retryWith503Backoff(
+					async () => {
+						const group = this.releaseGroups.get(task)
+						if (group) {
+							try {
+								if (
+									group.state === 'failed' ||
+									(group.state === 'pending' &&
+										!(await verifyRelease(group.conflict)))
+								) {
+									throw new Error(i18n.t('release.changed'))
+								}
+								group.state = 'verified'
+							} catch (error) {
+								return {
+									success: false,
+									error: toTaskError(error, task),
+								} as const
 							}
-							group.state = 'verified'
-						} catch (error) {
-							return {
-								success: false,
-								error: toTaskError(error, task),
-							} as const
 						}
-					}
-					return task.exec()
-				},
-				{
-					is503Result: (result) => !result.success && is503Error(result.error),
-					getResultError: (result) =>
-						result.success ? undefined : result.error,
-					signal: this.signal,
-					initialDelayMs: SYNC_503_RETRY_DELAY_MS,
-					maxDelayMs: SYNC_503_RETRY_DELAY_MS,
-					maxAttempts: MAX_503_RETRIES,
-					onRetry: (attempt, delayMs) => {
-						this.logger.warn(
-							`[Sync] 503 on ${task.localPath}, retry #${attempt} in ${delayMs / 1000}s`,
-						)
+						return task.exec()
 					},
-				},
-			)
+					{
+						is503Result: (result) =>
+							!result.success && is503Error(result.error),
+						getResultError: (result) =>
+							result.success ? undefined : result.error,
+						signal: this.signal,
+						initialDelayMs: SYNC_503_RETRY_DELAY_MS,
+						maxDelayMs: SYNC_503_RETRY_DELAY_MS,
+						maxAttempts: MAX_503_RETRIES,
+						onRetry: (attempt, delayMs, source) => {
+							const retryAt =
+								source === 'retry-after' ? Date.now() + delayMs : null
+							retryWaitShown = retryAt !== null
+							emitSyncRetryWait(retryAt)
+							this.logger.warn(
+								`[Sync] 503 on ${task.localPath}, retry #${attempt} in ${delayMs / 1000}s`,
+							)
+						},
+					},
+				)
+			} finally {
+				if (retryWaitShown) emitSyncRetryWait(null)
+			}
 		} catch (error) {
 			if (this.isCancelled || isAbortError(error)) {
 				return {
