@@ -749,6 +749,30 @@ export class DropdownComponent {
 	}
 }
 
+export class ProgressBarComponent {
+	private readonly barEl: HTMLElement
+	private value = 0
+
+	constructor(containerEl: HTMLElement) {
+		this.barEl =
+			typeof document !== 'undefined'
+				? containerEl.createEl('progress')
+				: makeContainerEl('progress')
+		this.barEl.setAttribute('max', '100')
+		this.setValue(0)
+	}
+
+	getValue() {
+		return this.value
+	}
+
+	setValue(value: number) {
+		this.value = value
+		this.barEl.setAttribute('value', String(value))
+		return this
+	}
+}
+
 export class Setting {
 	settingEl: HTMLElement
 	infoEl: HTMLElement
@@ -800,6 +824,11 @@ export class Setting {
 	}
 	addDropdown(cb: (component: DropdownComponent) => any) {
 		cb(new DropdownComponent(this.controlEl))
+		return this
+	}
+	addProgressBar(cb: (component: ProgressBarComponent) => any) {
+		const bar = new ProgressBarComponent(this.controlEl)
+		cb(bar)
 		return this
 	}
 	addToggle(cb: (component: any) => any) {
