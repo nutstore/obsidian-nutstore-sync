@@ -8,7 +8,8 @@ import { isAbortError } from '~/utils/abort'
 import { arrayBufferEquals } from '~/utils/array-buffer-equals'
 import { readRemoteBinary } from '~/utils/chunked-download'
 import { is503Error } from '~/utils/is-503-error'
-import { readStableLocalBytes, statVaultItem } from '~/utils/stat-vault-item'
+import { readStableLocalBytes } from '~/utils/read-stable-local-bytes'
+import { statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { hasRemoteFileChanged } from '../core/file-changes'
 import {
@@ -74,7 +75,10 @@ async function compareReleaseFile(
 		throw new Error(i18n.t('sync.error.fileChanged'))
 	if (!readVersions && hasKnownFileSize(remote) && local.size !== remote.size)
 		return {}
-	const bytes = await readStableLocalBytes(task.vault, local)
+	const bytes = await readStableLocalBytes(task.vault, local, {
+		logger: task.logger,
+		phase: 'release-conflict',
+	})
 	if (!bytes) throw new Error(i18n.t('sync.error.fileChanged'))
 	const cloud =
 		!local.size && remoteSize(remote) === 0
@@ -90,7 +94,11 @@ async function compareReleaseFile(
 
 async function readVersions(task: BaseTask, manifest: Member) {
 	return versions(
-		manifest.local && (await readStableLocalBytes(task.vault, manifest.local)),
+		manifest.local &&
+			(await readStableLocalBytes(task.vault, manifest.local, {
+				logger: task.logger,
+				phase: 'release-conflict',
+			})),
 		manifest.remote &&
 			(await readRemoteBinary(
 				task.webdav,
@@ -210,7 +218,15 @@ export async function planReleases(
 			if (manual) labels ??= await readVersions(group[0], manifest)
 			const plannedMembers: ReleaseConflict['members'] = []
 			for (const member of members) {
-				const expectedLocal = await planPullTarget(group[0].vault, member.local)
+				const expectedLocal = await planPullTarget(
+					group[0].vault,
+					member.local,
+					undefined,
+					{
+						logger: group[0].logger,
+						phase: 'release-conflict',
+					},
+				)
 				plannedMembers.push({ ...member, expectedLocal })
 			}
 			conflicts.push({
@@ -236,7 +252,7 @@ export async function planReleases(
 export async function verifyRelease(group: ReleaseConflict) {
 	const [task] = group.changes
 	for (const { path, local, remote } of group.members) {
-		const now = await statVaultItem(task.vault, path, { adapterOnly: true })
+		const now = await statVaultItem(task.vault, path)
 		if (now?.isDir || now?.mtime !== local?.mtime || now?.size !== local?.size)
 			return false
 		const absolute = join(task.remoteBaseDir, path)

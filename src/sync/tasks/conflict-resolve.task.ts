@@ -10,11 +10,9 @@ import { readRemoteBinary, downloadRemoteFile } from '~/utils/chunked-download'
 import { writeLocalBinary } from '~/utils/local-vault-io'
 import { getIOIdentity } from '~/modules/guard-io'
 import { SkipReason } from './skipped.task'
-import {
-	statVaultItem,
-	statMatchingLocalFile,
-	readStableLocalBytes,
-} from '~/utils/stat-vault-item'
+import { readStableLocalBytes } from '~/utils/read-stable-local-bytes'
+import { statMatchingLocalFile } from '~/utils/stat-matching-local-file'
+import { statVaultItem } from '~/utils/stat-vault-item'
 import { statWebDAVItem } from '~/utils/stat-webdav-item'
 import { publishSafeConflictCopy } from '../core/conflict-copy'
 import { resolveAutoMerge } from '../core/merge-utils'
@@ -140,7 +138,10 @@ export default class ConflictResolveTask extends BaseTask {
 				local.size === remote.size
 			if (!compareFirst && strategy === ConflictStrategy.ServerPriority)
 				return await this.execServerPriority(remote)
-			const localBuffer = await readStableLocalBytes(this.vault, local)
+			const localBuffer = await readStableLocalBytes(this.vault, local, {
+				logger: this.logger,
+				phase: 'conflict-resolve',
+			})
 			if (!localBuffer) return this.failure(i18n.t('sync.error.fileChanged'))
 			if (!compareFirst && strategy === ConflictStrategy.LocalPriority)
 				return await this.upload(localBuffer, remote, local)
@@ -203,8 +204,17 @@ export default class ConflictResolveTask extends BaseTask {
 						hasKnownFileSize(remote) ? remote.size : undefined,
 						remote.etag || undefined,
 					)
-		if (hasKnownFileSize(remote) && remoteBuffer.byteLength !== remote.size)
+		if (hasKnownFileSize(remote) && remoteBuffer.byteLength !== remote.size) {
+			this.logger.warn({
+				reason: 'remote file size mismatch',
+				phase: 'conflict-resolve',
+				localPath: this.localPath,
+				remotePath: this.remotePath,
+				expected: { source: 'remote', size: remote.size },
+				actual: { source: 'download', bytesRead: remoteBuffer.byteLength },
+			})
 			return this.failure(i18n.t('sync.error.fileChanged'))
+		}
 		if (arrayBufferEquals(localBuffer, remoteBuffer)) {
 			await this.capture(localBuffer, local, remote)
 			return { success: true }
@@ -227,6 +237,10 @@ export default class ConflictResolveTask extends BaseTask {
 					this.localPath,
 					localBuffer,
 					local.mtime,
+					{
+						logger: this.logger,
+						phase: 'conflict-resolve-before-write',
+					},
 				))
 			)
 				return this.failure(i18n.t('sync.error.fileChanged'))
@@ -269,7 +283,7 @@ export default class ConflictResolveTask extends BaseTask {
 				return this.defer(strategy)
 			}
 			const records = await publishSafeConflictCopy(
-				{ vault: this.vault, webdav: this.webdav },
+				{ vault: this.vault, webdav: this.webdav, logger: this.logger },
 				{
 					localStat: local,
 					remoteStat: { ...remote, path: this.remotePath },
