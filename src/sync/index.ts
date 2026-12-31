@@ -1063,7 +1063,8 @@ export class NutstoreSync {
 	/**
 	 * Retries transient 503 task failures with the shared backoff policy.
 	 * 503 retries are intentionally unbounded because Nutstore's 30-minute
-	 * sliding-window rate limit can recover at any time.
+	 * sliding-window rate limit can recover at any time. A server-provided
+	 * Retry-After wins; otherwise retry once per minute.
 	 */
 	private async executeWithRetry(task: BaseTask): Promise<TaskResult> {
 		try {
@@ -1091,6 +1092,8 @@ export class NutstoreSync {
 				},
 				{
 					is503Result: (result) => !result.success && is503Error(result.error),
+					getResultError: (result) =>
+						result.success ? undefined : result.error,
 					signal: this.signal,
 					initialDelayMs: SYNC_503_RETRY_DELAY_MS,
 					maxDelayMs: SYNC_503_RETRY_DELAY_MS,
